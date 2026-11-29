@@ -3,7 +3,7 @@ import { useEffect, useMemo, useState, type ChangeEvent } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { Icon } from '../components/Icon';
 import { Chips, Field, Layout, Loading, Section, Sheet, Spinner, useToast } from '../components/ui';
-import { DENOMINATIONS, GAP_LIMIT, calc, closingsCsv, denomLabel, isBill, maxGap, num, type CashClosing } from '../lib/cash';
+import { DENOMINATIONS, GAP_LIMIT, calc, closingsCsv, denomLabel, isBill, maxGap, num, receipts, type CashClosing } from '../lib/cash';
 import { useChecklists, useTeam } from '../lib/data';
 import { resizePhoto } from '../lib/process';
 import { useCan } from '../lib/rights';
@@ -21,7 +21,16 @@ interface Got { day: string; closing: CashClosing | null; previous_float: number
 const Z_FIELDS = ['z_total', 'z_covers', 'z_tickets', 'z_cash', 'z_card', 'z_meal', 'z_cheque', 'z_other'] as const;
 const OTHER_FIELDS = ['float_start', 'float_end', 'card_counted', 'meal_counted', 'cheque_counted', 'tips'] as const;
 type NumField = (typeof Z_FIELDS)[number] | (typeof OTHER_FIELDS)[number];
-type Form = Record<NumField, string> & { z_number: string; note: string; counts: Record<string, string>; expenses: { label: string; amount: string }[] };
+type Expense = { id: string; label: string; amount: string; receipt: boolean };
+type Form = Record<NumField, string> & { z_number: string; note: string; counts: Record<string, string>; expenses: Expense[] };
+/** Identifiant d'une dépense : la photo de sa facture s'y rattache. */
+const newId = () => (typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : `dep-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`);
+/** Une photo réduite, en base64 sans l'en-tête data:. */
+async function photoB64(file: Blob): Promise<{ mime: string; data: string }> {
+  const small = await resizePhoto(file, 1400);
+  const data = await new Promise<string>((ok, ko) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(',')[1] ?? ''); r.onerror = ko; r.readAsDataURL(small); });
+  return { mime: small.type === 'image/png' || small.type === 'image/webp' ? small.type : 'image/jpeg', data };
+}
 
 const str = (n: number | null | undefined) => (n === null || n === undefined ? '' : String(n).replace('.', ','));
 function toForm(g: Got): Form {
@@ -31,14 +40,14 @@ function toForm(g: Got): Form {
   return {
     ...f, z_number: c?.z_number ?? '', note: c?.note ?? '',
     counts: Object.fromEntries(Object.entries(c?.cash_counts ?? {}).map(([k, v]) => [k, String(v)])),
-    expenses: (c?.expenses ?? []).map((e) => ({ label: e.label, amount: str(e.amount) })),
+    expenses: (c?.expenses ?? []).map((e) => ({ id: e.id ?? newId(), label: e.label, amount: str(e.amount), receipt: !!e.receipt })),
   };
 }
 function toPayload(f: Form) {
   const p: Record<string, unknown> = { z_number: f.z_number.trim(), note: f.note.trim() };
   for (const k of [...Z_FIELDS, ...OTHER_FIELDS]) p[k] = num(f[k]);
   p.cash_counts = Object.fromEntries(Object.entries(f.counts).map(([k, v]) => [k, num(v)]).filter(([, v]) => v !== null && (v as number) >= 0));
-  p.expenses = f.expenses.map((e) => ({ label: e.label.trim(), amount: num(e.amount) })).filter((e) => e.label && e.amount !== null && e.amount > 0);
+  p.expenses = f.expenses.map((e) => ({ id: e.id, label: e.label.trim(), amount: num(e.amount) })).filter((e) => e.label && e.amount !== null && e.amount > 0);
   return p;
 }
 
@@ -88,6 +97,7 @@ function ClosingForm({ got }: { got: Got }) {
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState('');
   const [photo, setPhoto] = useState('');
+  const [receipt, setReceipt] = useState<{ id: string; label: string; src: string } | null>(null);
   const c = got.closing;
   const closed = c?.status === 'closed';
   const ro = !got.can_edit;
@@ -120,9 +130,7 @@ function ClosingForm({ got }: { got: Got }) {
     setBusy('photo');
     setErr('');
     try {
-      const small = await resizePhoto(file, 1400);
-      const b64 = await new Promise<string>((ok, ko) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(',')[1] ?? ''); r.onerror = ko; r.readAsDataURL(small); });
-      const mime = small.type === 'image/png' || small.type === 'image/webp' ? small.type : 'image/jpeg';
+      const { mime, data: b64 } = await photoB64(file);
       const { error } = await supabase.rpc('set_closing_photo', { p_day: got.day, p_mime: mime, p_data: b64 });
       if (error) throw new Error(frError(error));
       setPhoto(`data:${mime};base64,${b64}`);
@@ -133,6 +141,47 @@ function ClosingForm({ got }: { got: Got }) {
     } finally {
       setBusy('');
     }
+  }
+
+  // La facture d'un achat payé en espèces : le brouillon est enregistré d'abord, pour que la dépense existe.
+  async function pickReceipt(e: Expense, ev: ChangeEvent<HTMLInputElement>) {
+    const file = ev.target.files?.[0];
+    ev.target.value = '';
+    if (!file) return;
+    const amount = num(e.amount);
+    if (!e.label.trim() || amount === null || amount <= 0) return setErr("Indique d'abord ce qui a été acheté et le montant, puis prends la facture en photo.");
+    setBusy(`rec-${e.id}`);
+    setErr('');
+    try {
+      const saved = await supabase.rpc('save_cash_closing', { p_day: got.day, p: toPayload(f), p_close: false });
+      if (saved.error) throw new Error(frError(saved.error));
+      const ph = await photoB64(file);
+      const { error } = await supabase.rpc('set_expense_photo', { p_day: got.day, p_expense: e.id, p_mime: ph.mime, p_data: ph.data });
+      if (error) throw new Error(frError(error));
+      setF((x) => ({ ...x, expenses: x.expenses.map((y) => (y.id === e.id ? { ...y, receipt: true } : y)) }));
+      await qc.invalidateQueries({ queryKey: ['caisse'] });
+      toast('Facture enregistrée');
+    } catch (x) {
+      setErr(x instanceof Error ? x.message : String(x));
+    } finally {
+      setBusy('');
+    }
+  }
+
+  async function showReceipt(e: Expense) {
+    const { data, error } = await supabase.rpc('expense_photo', { p_day: got.day, p_expense: e.id });
+    const p = data as { mime: string; data: string } | null;
+    if (error) return toast(frError(error), 'bad');
+    if (p) setReceipt({ id: e.id, label: e.label, src: `data:${p.mime};base64,${p.data}` });
+  }
+
+  async function removeReceipt(id: string) {
+    const { error } = await supabase.rpc('set_expense_photo', { p_day: got.day, p_expense: id, p_mime: '', p_data: '' });
+    if (error) return toast(frError(error), 'bad');
+    setF((x) => ({ ...x, expenses: x.expenses.map((y) => (y.id === id ? { ...y, receipt: false } : y)) }));
+    setReceipt(null);
+    await qc.invalidateQueries({ queryKey: ['caisse'] });
+    toast('Facture retirée');
   }
 
   const money = (key: NumField, label: string, hint?: string) => (
@@ -213,17 +262,29 @@ function ClosingForm({ got }: { got: Got }) {
           <small data-testid="cash-counted">Total compté : <b className="num">{eur(k.counted)}</b></small>
         </div>
         <div className="field">
-          <span>Dépenses payées en espèces</span>
+          <span>Achats payés en espèces</span>
           {f.expenses.map((e, i) => (
-            <div className="edit-row" key={i}>
+            <div className="edit-row" key={e.id} data-expense={e.label} style={{ flexWrap: 'wrap' }}>
               <input className="in" id={`exp-label-${i}`} value={e.label} placeholder="Glaçons, pain…" aria-label={`Dépense ${i + 1}`} readOnly={ro}
                 onChange={(ev) => setF((x) => ({ ...x, expenses: x.expenses.map((y, j) => (j === i ? { ...y, label: ev.target.value } : y)) }))} />
               <input className="in num" id={`exp-amount-${i}`} inputMode="decimal" value={e.amount} placeholder="€" aria-label={`Montant de la dépense ${i + 1}`} style={{ maxWidth: 110 }} readOnly={ro}
                 onChange={(ev) => setF((x) => ({ ...x, expenses: x.expenses.map((y, j) => (j === i ? { ...y, amount: ev.target.value } : y)) }))} />
+              {e.receipt ? (
+                <button type="button" className="btn sm" data-receipt aria-label={`Voir la facture : ${e.label}`} onClick={() => void showReceipt(e)} style={{ color: 'var(--ok)' }}><Icon name="tick" size={16} />Facture jointe</button>
+              ) : !ro && (
+                <label className="btn sm" style={{ position: 'relative' }} aria-label={`Photo de la facture : ${e.label || `dépense ${i + 1}`}`}>
+                  {busy === `rec-${e.id}` ? <Spinner /> : <><Icon name="cam" size={16} />Facture</>}
+                  <input id={`exp-photo-${i}`} type="file" accept="image/*" capture="environment" disabled={!!busy} onChange={(ev) => void pickReceipt(e, ev)}
+                    style={{ position: 'absolute', inset: 0, opacity: 0, cursor: 'pointer' }} />
+                </label>
+              )}
               {!ro && <button type="button" className="btn sm no" aria-label="Retirer cette dépense" onClick={() => setF((x) => ({ ...x, expenses: x.expenses.filter((_, j) => j !== i) }))}><Icon name="x" size={16} /></button>}
             </div>
           ))}
-          {!ro && <button type="button" className="btn sm" style={{ alignSelf: 'flex-start' }} onClick={() => setF((x) => ({ ...x, expenses: [...x.expenses, { label: '', amount: '' }] }))}><Icon name="plus" size={16} />Ajouter une dépense</button>}
+          {!ro && <button type="button" className="btn sm" style={{ alignSelf: 'flex-start' }} onClick={() => setF((x) => ({ ...x, expenses: [...x.expenses, { id: newId(), label: '', amount: '', receipt: false }] }))}><Icon name="plus" size={16} />Ajouter un achat</button>}
+          {f.expenses.some((e) => e.label.trim() && !e.receipt) && (
+            <small data-testid="receipts-missing">Prends en photo la facture ou le ticket de chaque achat (« Facture ») : il reste une trace pour le gérant et la comptable.</small>
+          )}
         </div>
         {money('float_end', 'Fond laissé pour demain', 'Le reste part en banque.')}
       </Section>
@@ -259,6 +320,12 @@ function ClosingForm({ got }: { got: Got }) {
           <button type="button" className="btn pri" disabled={!!busy} onClick={() => void save(true)}>{busy === 'close' ? <Spinner /> : closed ? 'Enregistrer la correction' : 'Clôturer la caisse'}</button>
         </div>
       )}
+      {receipt && (
+        <Sheet title={`Facture · ${receipt.label}`} onClose={() => setReceipt(null)}>
+          <img className="poster" src={receipt.src} alt={`Facture : ${receipt.label}`} />
+          {!ro && <button type="button" className="btn no block" onClick={() => void removeReceipt(receipt.id)}>Retirer cette facture</button>}
+        </Sheet>
+      )}
       <p className="note">Le brouillon se reprend sur n'importe quel appareil. À la clôture, la base vérifie le Z, le comptage et le terminal CB ; un écart de plus de {GAP_LIMIT} € demande une explication.</p>
     </div>
   );
@@ -273,7 +340,8 @@ export function History({ onOpen, accountant = false }: { onOpen?: (day: string)
   const team = useTeam();
   // Le mois du jour de service (de 5 h à 5 h).
   const [month, setMonth] = useState(() => dayKey(new Date(Date.now() - 5 * 3600_000)).slice(0, 7));
-  const [photo, setPhoto] = useState<{ day: string; src: string } | null>(null);
+  const [photo, setPhoto] = useState<{ day: string; src: string; title?: string } | null>(null);
+  const [buys, setBuys] = useState<CashClosing | null>(null);
   // La comptable n'a pas accès aux fiches de l'équipe : les prénoms viennent de son récap (hours_report).
   const people = useQuery({
     queryKey: ['caisse', 'noms', month],
@@ -300,6 +368,13 @@ export function History({ onOpen, accountant = false }: { onOpen?: (day: string)
   const ca = closed.reduce((t, c) => t + (c.z_total ?? 0), 0);
   const covers = closed.reduce((t, c) => t + (c.z_covers ?? 0), 0);
   const gaps = closed.reduce((t, c) => t + (c.cash_gap ?? 0), 0);
+
+  async function showReceipt(day: string, e: CashClosing['expenses'][number]) {
+    const { data, error } = await supabase.rpc('expense_photo', { p_day: day, p_expense: e.id });
+    const p = data as { mime: string; data: string } | null;
+    if (error || !p) return;
+    setPhoto({ day, src: `data:${p.mime};base64,${p.data}`, title: `Facture · ${e.label}` });
+  }
 
   async function showPhoto(day: string) {
     const { data, error } = await supabase.rpc('closing_photo', { p_day: day });
@@ -342,6 +417,9 @@ export function History({ onOpen, accountant = false }: { onOpen?: (day: string)
                   <span className="end">
                     {c.status === 'draft' ? <span className="pill warn">Brouillon</span>
                       : worst(c) > GAP_LIMIT ? <span className="pill bad">Écart {signed(worstGap(c))}</span> : <span className="pill ok">Juste</span>}
+                    {(c.expenses ?? []).length > 0 && (accountant
+                      ? <button type="button" className="btn sm" data-buys onClick={() => setBuys(c)}><Icon name="doc" size={16} />Achats {receipts(c)}</button>
+                      : <span className={`pill ${(c.expenses ?? []).every((e) => e.receipt) ? 'ok' : 'warn'}`} title="Factures jointes">Factures {receipts(c)}</span>)}
                     {accountant && c.has_photo && <button type="button" className="btn sm" onClick={() => void showPhoto(c.day)}><Icon name="cam" size={16} />Z</button>}
                     {!accountant && <span className="chev"><Icon name="chev" size={18} /></span>}
                   </span>
@@ -355,8 +433,22 @@ export function History({ onOpen, accountant = false }: { onOpen?: (day: string)
         </>
       )}
       {photo && (
-        <Sheet title={`Ticket Z · ${longDay(photo.day)}`} onClose={() => setPhoto(null)}>
-          <img className="poster" src={photo.src} alt="Photo du ticket Z" />
+        <Sheet title={photo.title ?? `Ticket Z · ${longDay(photo.day)}`} onClose={() => setPhoto(null)}>
+          <img className="poster" src={photo.src} alt={photo.title ?? 'Photo du ticket Z'} />
+        </Sheet>
+      )}
+      {buys && !photo && (
+        <Sheet title={`Achats en espèces · ${longDay(buys.day)}`} onClose={() => setBuys(null)}>
+          <div className="list" data-testid="achats">
+            {(buys.expenses ?? []).map((e, i) => (
+              <div className="row" key={e.id ?? i} data-expense={e.label}>
+                <span className="grow"><span className="t">{e.label}</span><span className="sub num">{eur(e.amount)}</span></span>
+                <span className="end">{e.receipt
+                  ? <button type="button" className="btn sm" onClick={() => void showReceipt(buys.day, e)}><Icon name="doc" size={16} />Voir la facture</button>
+                  : <span className="pill warn">Sans facture</span>}</span>
+              </div>
+            ))}
+          </div>
         </Sheet>
       )}
     </>

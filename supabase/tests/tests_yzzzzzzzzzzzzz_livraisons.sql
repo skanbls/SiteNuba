@@ -190,9 +190,10 @@ begin
   select * into q from net.sent order by id desc limit 1;
   assert q.url = 'https://api.anthropic.com/v1/messages', 'adresse';
   assert q.headers ->> 'x-api-key' = 'cle-de-test' and q.headers ->> 'anthropic-version' = '2026-10-21'
-     and q.headers ->> 'anthropic-beta' = 'server-side-fallback-2026-07-01', 'en-têtes : ' || q.headers::text;
-  assert q.body ->> 'model' = 'claude-opus-5-5' and q.body ->> 'fallbacks' = 'default' and (q.body ->> 'max_tokens')::int = 16000
-     and q.body #>> '{output_config,effort}' = 'medium' and q.body #>> '{output_config,format,type}' = 'json_schema', 'corps : ' || (q.body - 'messages')::text;
+     and not q.headers ? 'anthropic-beta', 'en-têtes : ' || q.headers::text;
+  -- 0030 : le modèle le moins cher, sans relais (refusé par ce modèle), avec plus de réflexion pour les chiffres manuscrits.
+  assert q.body ->> 'model' = 'claude-haiku-5-5' and not q.body ? 'fallbacks' and (q.body ->> 'max_tokens')::int = 16000
+     and q.body #>> '{output_config,effort}' = 'high' and q.body #>> '{output_config,format,type}' = 'json_schema', 'corps : ' || (q.body - 'messages')::text;
   assert q.body #>> '{messages,0,content,0,type}' = 'image' and q.body #>> '{messages,0,content,0,source,data}' = 'QUJD', 'la photo';
   assert q.body #>> '{messages,0,content,1,text}' like '%Fournisseur attendu : Primeur Test.%Carottes | kg | Primeur Test%Courge butternut | kg | Primeur Test | aussi appelé : Butternut%',
     'la consigne et la liste : ' || (q.body #>> '{messages,0,content,1,text}');

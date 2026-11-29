@@ -126,7 +126,7 @@ const PARTS: Part[] = [
       <ol>
         <li>En fin de journée, ouvre <b>Fermeture de caisse</b> (sur l'iPad ou ton téléphone). Fais d'abord la checklist de fermeture si elle existe : elle s'affiche en haut.</li>
         <li><b>1. Le ticket Z</b> : imprime le Z de Zelty, recopie son numéro, le CA TTC, les couverts et chaque moyen de paiement. Prends-le en photo avec <B>Photo du Z</B>.</li>
-        <li><b>2. Les espèces</b> : le fond de départ est déjà rempli (celui laissé la veille). Compte les billets et les pièces, note les dépenses payées en espèces, puis le fond que tu laisses pour demain.</li>
+        <li><b>2. Les espèces</b> : le fond de départ est déjà rempli (celui laissé la veille). Compte les billets et les pièces, note les achats payés avec l'argent de la caisse (glaçons, pain…) et prends en photo la facture ou le ticket de chacun avec <B>Facture</B>, puis indique le fond que tu laisses pour demain.</li>
         <li><b>3. Carte bancaire</b> : recopie le total du ticket de fin de journée du terminal CB, puis les titres-restaurant et les chèques.</li>
         <li><b>4. Le bilan</b> montre les écarts en direct. Au-delà de 2 €, explique l'écart dans la note (rendu de monnaie, ticket annulé…).</li>
         <li><B>Enregistrer le brouillon</B> pour reprendre plus tard, sur n'importe quel appareil ; <B>Clôturer la caisse</B> quand tout est juste. Le gérant reçoit le récapitulatif. Une fois clôturée, seuls le gérant et le responsable de la caisse peuvent corriger.</li>

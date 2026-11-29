@@ -1523,7 +1523,7 @@ async function main() {
   await theo.setInputFiles('#bl-photo', { name: 'bl.png', mimeType: 'image/png', buffer: Buffer.from(pixel.split(',')[1], 'base64') });
   await theo.locator('[data-scan="pending"]').waitFor();
   const asked = JSON.parse(psqlLiv("select body from net.sent where url = 'https://api.anthropic.com/v1/messages' order by id desc limit 1"));
-  assert.equal(asked.model, 'claude-opus-5-5');
+  assert.equal(asked.model, 'claude-haiku-5-5');
   assert.match(asked.messages[0].content[1].text, /Carottes test \| kg \| Primeur Test/, 'la mercuriale accompagne la photo');
   // Ce que Claude répond (imité) : trois lignes, dont le transport.
   const tomorrow = psqlLiv('select (public.service_day() + 1)::text');
@@ -1718,7 +1718,7 @@ async function main() {
   assert.equal(await ipad.getByRole('button', { name: 'Historique' }).count(), 0, "l'équipe ne voit pas l'historique de la caisse");
   for (const [id, v] of [['#z-number', 'Z-0042'], ['#z-total', '1250,50'], ['#z-covers', '42'], ['#z-tickets', '30'], ['#z-cash', '200'], ['#z-card', '1000,50'], ['#z-meal', '50'],
     ['#float-start', '150'], ['#cnt-5000', '4'], ['#cnt-2000', '5'], ['#cnt-1000', '3'], ['#cnt-500', '1'], ['#cnt-200', '2'], ['#cnt-100', '1']]) await ipad.fill(id, v);
-  await ipad.getByRole('button', { name: 'Ajouter une dépense' }).click();
+  await ipad.getByRole('button', { name: 'Ajouter un achat' }).click();
   await ipad.fill('#exp-label-0', 'Glaçons');
   await ipad.fill('#exp-amount-0', '10');
   await ipad.fill('#float-end', '150');
@@ -1729,6 +1729,12 @@ async function main() {
   await see(ipad, 'Photo du Z enregistrée');
   await ipad.getByRole('img', { name: 'Photo du ticket Z' }).waitFor();
   assert.equal(await ipad.inputValue('#float-end'), '150', 'la saisie reste après la photo');
+  // La facture des glaçons achetés avec l'argent de la caisse.
+  await ipad.getByTestId('receipts-missing').waitFor();
+  await ipad.setInputFiles('#exp-photo-0', { name: 'ticket.png', mimeType: 'image/png', buffer: Buffer.from(pixel.split(',')[1], 'base64') });
+  await see(ipad, 'Facture enregistrée');
+  await ipad.locator('[data-expense="Glaçons"] [data-receipt]').waitFor();
+  assert.equal(await ipad.getByTestId('receipts-missing').count(), 0, 'chaque achat a sa facture');
   await ipad.fill('#card-counted', '1000,50');
   await ipad.fill('#meal-counted', '45');
   await ipad.getByTestId('cash-counted').getByText(/340,00\s€/).waitFor();
@@ -1755,6 +1761,7 @@ async function main() {
   await boss.getByRole('button', { name: 'Historique' }).click();
   const closingRow = boss.locator(`[data-closing="${cashDay}"]`);
   await closingRow.getByText(/Écart -5,00\s€/).waitFor();
+  await closingRow.getByText('Factures 1/1').waitFor();
   const [cashFile] = await Promise.all([boss.waitForEvent('download'), boss.getByRole('button', { name: /Exporter le mois/ }).click()]);
   const cashCsv = fs.readFileSync(await cashFile.path(), 'utf8');
   assert.ok(cashCsv.includes('Z-0042') && cashCsv.includes('1250,5') && cashCsv.includes('Hugo') && cashCsv.includes('Un titre-restaurant rendu au client'), "l'export du mois : " + cashCsv.slice(0, 300));
@@ -1774,6 +1781,11 @@ async function main() {
   await comptaRow.getByText(/1\s250,50\s€ TTC · 42 couverts · Hugo/).waitFor();
   await comptaRow.getByRole('button', { name: 'Z' }).click();
   await compta.getByRole('dialog').getByRole('img', { name: 'Photo du ticket Z' }).waitFor();
+  await compta.getByRole('button', { name: 'Fermer' }).click();
+  // Les achats payés en espèces, avec leur facture.
+  await comptaRow.getByRole('button', { name: /Achats 1\/1/ }).click();
+  await compta.getByTestId('achats').locator('[data-expense="Glaçons"]').getByRole('button', { name: 'Voir la facture' }).click();
+  await compta.getByRole('dialog').getByRole('img', { name: 'Facture · Glaçons' }).waitFor();
   await compta.getByRole('button', { name: 'Fermer' }).click();
   await theo.goto(APP + '#/caisse');
   await theo.locator('[data-closed]').waitFor();

@@ -27,10 +27,13 @@ describe('fermeture de caisse', () => {
   });
 
   it('exporte un mois en CSV pour la comptable', () => {
-    const csv = closingsCsv([{ day: '2026-11-24', z_number: 'Z-1', z_total: 1234.5, note: 'Rendu ; erreur\nde monnaie', closed_by: 'p1' } as unknown as CashClosing], new Map([['p1', 'Théo']]));
+    const csv = closingsCsv([{ day: '2026-11-24', z_number: 'Z-1', z_total: 1234.5, note: 'Rendu ; erreur\nde monnaie', closed_by: 'p1', expenses_total: 12,
+      expenses: [{ id: 'a', label: 'Glaçons', amount: 8, receipt: true }, { id: 'b', label: 'Pain', amount: 4, receipt: false }] } as unknown as CashClosing], new Map([['p1', 'Théo']]));
     const [head, row] = csv.split('\r\n');
     expect(head.startsWith('Jour;N° de Z;CA TTC')).toBe(true);
     expect(row).toContain('2026-11-24;Z-1;1234,5;');
     expect(row).toContain(';Théo;Rendu erreur de monnaie');
+    expect(head).toContain(';Dépenses;Factures jointes;');
+    expect(row).toContain(';12;1/2;');   // dépenses, puis factures jointes
   });
 });

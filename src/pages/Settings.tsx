@@ -544,7 +544,7 @@ function DeliveryReading() {
         <details className="guide">
           <summary>Activer la lecture des bons (10 minutes)</summary>
           <ol>
-            <li>Crée un compte sur console.anthropic.com (Anthropic, qui fait Claude), ajoute un moyen de paiement : la lecture d'un bon coûte quelques centimes.</li>
+            <li>Crée un compte sur console.anthropic.com (Anthropic, qui fait Claude), ajoute un moyen de paiement : la lecture d'un bon coûte moins d'un centime (modèle Claude Haiku).</li>
             <li>Dans la console, crée une clé API (menu API Keys). Copie-la.</li>
             <li>Dans Supabase, ouvre Vault (Integrations ou Project Settings). Ajoute un secret nommé exactement <b>anthropic_api_key</b> et colle la clé comme valeur. Ne la colle nulle part ailleurs : ni ici, ni dans une conversation.</li>
             <li>Reviens ici : la ligne passe à « Activée ». Les photos des bons partent alors chez Anthropic pour être lues ; rien d'autre n'est envoyé.</li>

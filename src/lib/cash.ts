@@ -24,7 +24,8 @@ export interface CashClosing {
   float_start: number | null;
   cash_counts: Record<string, number>;
   cash_counted: number | null;
-  expenses: { label: string; amount: number }[];
+  /** Achats payés en espèces ; migration 0031 : chacun a son identifiant, et `receipt` dit si la photo de sa facture est jointe. */
+  expenses: { id?: string; label: string; amount: number; receipt?: boolean }[];
   expenses_total: number;
   float_end: number | null;
   card_counted: number | null;
@@ -134,14 +135,20 @@ export function cashStats(closings: CashClosing[], today: string): CashStats {
   };
 }
 
+/** « 2/3 » : dépenses dont la facture est jointe, sur toutes ; vide sans dépense. */
+export const receipts = (c: Pick<CashClosing, 'expenses'>) => {
+  const ex = c.expenses ?? [];
+  return ex.length ? `${ex.filter((e) => e.receipt).length}/${ex.length}` : '';
+};
+
 /** Le fichier CSV d'un mois de fermetures (point-virgule, virgule décimale : il s'ouvre tel quel dans Excel). */
 export function closingsCsv(closings: CashClosing[], names: Map<string, string>): string {
   const f = (n: number | null) => (n === null || n === undefined ? '' : String(n).replace('.', ','));
   const head = ['Jour', 'N° de Z', 'CA TTC', 'Couverts', 'Tickets', 'Espèces (Z)', 'CB (Z)', 'Titres-restaurant (Z)', 'Chèques (Z)', 'Autres (Z)',
-    'Fond de départ', 'Espèces comptées', 'Dépenses', 'Fond laissé', 'Remise en banque', 'CB (terminal)', 'Écart espèces', 'Écart CB', 'Écart titres', 'Écart chèques', 'Pourboires', 'Fermée par', 'Note'];
+    'Fond de départ', 'Espèces comptées', 'Dépenses', 'Factures jointes', 'Fond laissé', 'Remise en banque', 'CB (terminal)', 'Écart espèces', 'Écart CB', 'Écart titres', 'Écart chèques', 'Pourboires', 'Fermée par', 'Note'];
   const rows = [...closings].sort((a, b) => a.day.localeCompare(b.day)).map((c) => [
     c.day, c.z_number, f(c.z_total), f(c.z_covers), f(c.z_tickets), f(c.z_cash), f(c.z_card), f(c.z_meal), f(c.z_cheque), f(c.z_other),
-    f(c.float_start), f(c.cash_counted), f(c.expenses_total), f(c.float_end), f(c.bank_deposit), f(c.card_counted), f(c.cash_gap), f(c.card_gap),
+    f(c.float_start), f(c.cash_counted), f(c.expenses_total), receipts(c), f(c.float_end), f(c.bank_deposit), f(c.card_counted), f(c.cash_gap), f(c.card_gap),
     f(c.meal_gap), f(c.cheque_gap), f(c.tips), names.get(c.closed_by ?? '') ?? '', c.note.replace(/\s*[\r\n;]+\s*/g, ' '),
   ]);
   return [head, ...rows].map((r) => r.map((x) => (/[;"]/.test(String(x)) ? `"${String(x).replace(/"/g, '""')}"` : x)).join(';')).join('\r\n');
