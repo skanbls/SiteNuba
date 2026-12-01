@@ -42,7 +42,7 @@ export function PushSettings() {
         {state === 'off' && <button type="button" className="btn pri" disabled={busy} onClick={() => void act(enablePush, 'Notifications activées')}>Activer les notifications</button>}
         {state === 'on' && (
           <>
-            <button type="button" className="btn" disabled={busy} onClick={() => void act(async () => { if (!(await testPush())) throw new Error('Cet appareil n\'est plus inscrit : désactive puis réactive.'); }, 'Notification d\'essai envoyée')}>Envoyer un essai</button>
+            <button type="button" className="btn" disabled={busy} onClick={() => void act(async () => { if (!(await testPush())) throw new Error("Ce téléphone n'a pas pu être inscrit. Touche « Désactiver », puis « Activer les notifications »."); }, 'Notification d\'essai envoyée')}>Envoyer un essai</button>
             <button type="button" className="btn" disabled={busy} onClick={() => void act(disablePush, 'Notifications coupées sur cet appareil')}>Désactiver</button>
           </>
         )}

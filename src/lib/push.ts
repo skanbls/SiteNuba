@@ -38,7 +38,28 @@ export async function pushState(): Promise<PushState> {
   if (Notification.permission === 'denied') return 'denied';
   const reg = await navigator.serviceWorker.getRegistration();
   const sub = await reg?.pushManager.getSubscription();
-  return sub && Notification.permission === 'granted' ? 'on' : 'off';
+  if (!sub || Notification.permission !== 'granted') return 'off';
+  // Le téléphone se croit inscrit : on vérifie que la base le connaît, et on le réinscrit sinon.
+  try {
+    await ensureRegistered(sub);
+    return 'on';
+  } catch {
+    return 'off';
+  }
+}
+
+/** Inscrit dans la base l'abonnement de ce téléphone s'il n'y est pas (ou plus) ; lève l'erreur de la base sinon. */
+async function ensureRegistered(sub: PushSubscription): Promise<void> {
+  const { data, error } = await supabase.from('push_subscriptions').select('id').eq('endpoint', sub.endpoint).maybeSingle();
+  if (error) throw error;
+  if (data) return;
+  await register(sub);
+}
+
+async function register(sub: PushSubscription): Promise<void> {
+  const j = sub.toJSON();
+  const { error } = await supabase.rpc('push_subscribe', { p_endpoint: j.endpoint, p_p256dh: j.keys?.p256dh, p_auth: j.keys?.auth, p_device: deviceName() });
+  if (error) throw error;
 }
 
 /** La clé publique de l'appli ; la première fois, la fonction « push » la crée. */
@@ -66,9 +87,13 @@ export async function enablePush(): Promise<void> {
     sub = null;
   }
   sub ??= await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: fromB64u(key) });
-  const j = sub.toJSON();
-  const { error } = await supabase.rpc('push_subscribe', { p_endpoint: j.endpoint, p_p256dh: j.keys?.p256dh, p_auth: j.keys?.auth, p_device: deviceName() });
-  if (error) throw error;
+  try {
+    await register(sub);
+  } catch (e) {
+    // Pas enregistré dans la base : on ne laisse pas le téléphone se croire inscrit.
+    await sub.unsubscribe().catch(() => undefined);
+    throw e;
+  }
 }
 
 export async function disablePush(): Promise<void> {
@@ -79,7 +104,21 @@ export async function disablePush(): Promise<void> {
   await sub.unsubscribe();
 }
 
+/** Notification d'essai ; si la base ne connaît pas ce téléphone, il est réinscrit d'abord (avec la bonne clé). */
 export async function testPush(): Promise<number> {
+  const reg = await navigator.serviceWorker.getRegistration();
+  const sub = await reg?.pushManager.getSubscription();
+  if (sub) {
+    const key = await publicKey();
+    const old = sub.options?.applicationServerKey;
+    const same = !old || btoa(String.fromCharCode(...new Uint8Array(old))) === btoa(String.fromCharCode(...fromB64u(key)));
+    if (same) await ensureRegistered(sub);
+    else {
+      // Abonné avec d'anciennes clés : il faut un nouvel abonnement.
+      await sub.unsubscribe();
+      await enablePush();
+    }
+  }
   const { data, error } = await supabase.rpc('push_test');
   if (error) throw error;
   return (data as { queued: number }).queued;

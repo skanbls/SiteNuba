@@ -1944,6 +1944,8 @@ async function main() {
   await theo.goto(APP + '#/compte');
   await theo.locator('[data-push="on"]').waitFor();
   psql(`delete from net.sent where true`);
+  // La base a perdu ce téléphone (nouvelles clés, ménage…) : l'essai le réinscrit tout seul.
+  psql(`delete from public.push_subscriptions where true`);
   await theo.getByRole('button', { name: 'Envoyer un essai' }).click();
   await see(theo, "Notification d'essai envoyée");
   assert.equal(psql(`select count(*) from public.push_outbox where kind = 'essai'`), '1', "l'essai attend la fonction");
