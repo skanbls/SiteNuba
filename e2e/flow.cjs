@@ -221,12 +221,22 @@ async function main() {
   await boss.fill('#entry-break', '30');
   await boss.getByRole('button', { name: 'Enregistrer' }).click();
   await see(boss, 'Pointage ajouté');
+  // Le 1er du mois, la veille tombe le mois dernier : la liste s'ouvre sur « Ce mois ».
+  const otherMonth = d.slice(0, 7) !== new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Paris' }).slice(0, 7);
+  const exportCsv = async () => {
+    const [download] = await Promise.all([boss.waitForEvent('download'), boss.getByRole('button', { name: 'Exporter pour le comptable' }).click()]);
+    return fs.readFileSync(await download.path(), 'utf8');
+  };
+  if (otherMonth) await boss.getByRole('button', { name: 'Mois dernier' }).click();
   await see(boss, 'Saisie manuelle');
   await see(boss, '6 h 00');
-  const [download] = await Promise.all([boss.waitForEvent('download'), boss.getByRole('button', { name: 'Exporter pour le comptable' }).click()]);
-  const csv = fs.readFileSync(await download.path(), 'utf8');
+  let csv = await exportCsv();
   assert.ok(csv.startsWith('﻿Nom;Date;Arrivée'), "l'export doit commencer par les en-têtes");
   assert.match(csv, /Inès Durand;[^\n]*;17:00;23:30;30;6 h 00;6;La Nuba;Manuelle/);
+  if (otherMonth) {
+    await boss.getByRole('button', { name: 'Ce mois' }).click();
+    csv = await exportCsv();
+  }
   assert.match(csv, /Théo Martin;[^\n]*;QR code;Vérifié/);
   assert.match(csv, /Total par personne/);
   await shot(boss, '11-pointages-equipe');
@@ -1801,6 +1811,8 @@ async function main() {
   const w1 = plusD(todayIso, 7 - ((new Date(`${todayIso}T12:00:00Z`).getUTCDay() + 6) % 7));   // lundi prochain
   const lastMonday = plusD(w1, -14);
   psql(`insert into public.cash_closings (day, status, z_total, z_card, card_counted, z_covers) values ('${lastMonday}', 'closed', 900, 600, 600, 30)`);
+  // Un mardi, le service d'Inès recopié plus haut tombe le mercredi suivant, sur celui du fichier : on le retire.
+  psql(`delete from public.shifts where source = 'app' and profile_id = (select id from public.profiles where email = 'ines@nuba.test') and starts_at >= '${w1}' and starts_at < '${plusD(w1, 7)}'`);
   const days7 = ['Lun', 'Mar', 'Mer', 'Jeu', 'Ven', 'Sam', 'Dim'];
   const tb = sheets.TB_feuille_test_321.tabs;
   tb['Planning équipe'] = [
@@ -1860,6 +1872,30 @@ async function main() {
   assert.equal(psql(`select count(*) from public.shifts where source = 'sheet'`), '1', 'le service retiré du fichier est retiré');
   psql(`delete from public.cash_closings where day = '${lastMonday}'`);
   step("planning : l'onglet « Planning équipe » remplit le planning, signale les noms inconnus ; chacun voit ses changements et reçoit un e-mail ; la caisse remplit « Saisie hebdo »");
+
+  // 13 quindecies. Le gérant choisit qui apparaît sur le planning.
+  await boss.goto(APP + '#/planning');
+  const weekRow = (page, name) => page.locator('table.week tbody th', { hasText: name });
+  await weekRow(boss, 'Théo').waitFor();
+  await boss.getByTestId('planning-who').click();
+  await boss.locator('input[data-who="Théo"]').uncheck();
+  await see(boss, 'Théo : retiré du planning');
+  await shot(boss, '13zk-planning-qui-afficher');
+  await boss.getByRole('button', { name: 'Fermer' }).click();
+  await weekRow(boss, 'Théo').waitFor({ state: 'detached' });
+  await boss.getByTestId('planning-hidden-note').waitFor();
+  assert.equal(psql(`select on_planning from public.profiles where email = 'theo@nuba.test'`), 'f', 'Théo masqué en base');
+  await theo.goto(APP + '#/planning');
+  await theo.reload();
+  await weekRow(theo, 'Inès').waitFor();
+  assert.equal(await weekRow(theo, 'Théo').count(), 0, "Théo n'est plus sur le planning de l'équipe");
+  assert.equal(await theo.getByTestId('planning-who').count(), 0, "un équipier ne choisit pas qui afficher");
+  await boss.getByTestId('planning-who').click();
+  await boss.locator('input[data-who="Théo"]').check();
+  await see(boss, 'Théo : de nouveau sur le planning');
+  await boss.getByRole('button', { name: 'Fermer' }).click();
+  await weekRow(boss, 'Théo').waitFor();
+  step('planning : le gérant choisit qui apparaît sur le planning ; un équipier ne le peut pas');
 
   // 14. Le gérant désactive Théo : il perd l'accès.
   await boss.goto(APP + '#/equipe');

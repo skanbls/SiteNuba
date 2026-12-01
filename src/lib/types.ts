@@ -15,6 +15,8 @@ export interface Profile {
   active: boolean;
   /** A choisi (ou reçu) un code PIN pour l'iPad partagé. */
   has_pin: boolean;
+  /** Apparaît sur le planning (migration 0032) ; absent avant la migration, compté comme vrai. */
+  on_planning?: boolean;
   created_at: string;
 }
 

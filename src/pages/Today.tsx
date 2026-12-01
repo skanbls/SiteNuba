@@ -264,7 +264,7 @@ export default function Today() {
           <Section title="Équipe du jour" right={<Link className="link" to="/pointeuse">Pointages</Link>}>
             {present.isLoading || teamShifts.isLoading ? <Loading /> : (
               <div className="list">
-                <TeamToday shifts={teamShifts.data ?? []} open={present.data ?? []} entries={dayEntries.data ?? []} name={(id) => people.get(id)} />
+                <TeamToday shifts={teamShifts.data ?? []} hidden={(id) => people.get(id)?.on_planning === false} open={present.data ?? []} entries={dayEntries.data ?? []} name={(id) => people.get(id)} />
               </div>
             )}
           </Section>
@@ -309,9 +309,11 @@ function PlanningChanged({ changes }: { changes: ShiftChange[] }) {
   );
 }
 
-function TeamToday({ shifts, open, entries, name }: { shifts: Shift[]; open: TimeEntry[]; entries: TimeEntry[]; name: (id: string) => { first_name: string; last_name: string } | undefined }) {
+function TeamToday({ shifts: all, hidden, open, entries, name }: { shifts: Shift[]; hidden: (id: string) => boolean; open: TimeEntry[]; entries: TimeEntry[]; name: (id: string) => { first_name: string; last_name: string } | undefined }) {
   const now = Date.now();
-  const planned = new Set(shifts.map((s) => s.profile_id));
+  const planned = new Set(all.map((s) => s.profile_id));
+  // Les personnes masquées du planning (choix du gérant) n'apparaissent pas ici non plus.
+  const shifts = all.filter((s) => !hidden(s.profile_id));
   const extra = open.filter((e) => !planned.has(e.profile_id));
   if (shifts.length === 0 && extra.length === 0) return <p className="empty">Personne n'est prévu ni présent pour l'instant.</p>;
   const status = (s: Shift) => {

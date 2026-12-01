@@ -49,13 +49,18 @@ export default function Planning() {
   const swaps = useSwaps();
   const people = useMemo(() => new Map((team.data ?? []).map((p) => [p.id, p])), [team.data]);
   const active = (team.data ?? []).filter((p) => p.active);
-  const list = shifts.data ?? [];
+  // Le gérant (ou un responsable du planning) choisit qui apparaît sur le planning (migration 0032).
+  const shown = active.filter((p) => p.on_planning !== false);
+  const hiddenCount = active.length - shown.length;
+  const list = (shifts.data ?? []).filter((s) => people.get(s.profile_id)?.on_planning !== false);
   const allLeaves = leaves.data ?? [];
 
   const [editing, setEditing] = useState<Editing>(null);
   const [leaveSheet, setLeaveSheet] = useState(false);
   const [swapSheet, setSwapSheet] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [whoSheet, setWhoSheet] = useState(false);
+  const closeWho = useCallback(() => setWhoSheet(false), []);
   const closeEdit = useCallback(() => setEditing(null), []);
   const closeLeave = useCallback(() => setLeaveSheet(false), []);
   const { pin } = useSession();
@@ -74,8 +79,8 @@ export default function Planning() {
     return (ia < 0 ? 9 : ia) - (ib < 0 ? 9 : ib) || a.starts_at.localeCompare(b.starts_at);
   });
 
-  const totals = active.map((p) => ({ p, ms: list.filter((s) => s.profile_id === p.id).reduce((t, s) => t + shiftMs(s), 0) }));
-  const weekLeaves = allLeaves.filter((l) => l.status === 'approved' && l.start_date < dayKey(weekEnd) && l.end_date >= dayKey(week));
+  const totals = shown.map((p) => ({ p, ms: list.filter((s) => s.profile_id === p.id).reduce((t, s) => t + shiftMs(s), 0) }));
+  const weekLeaves = allLeaves.filter((l) => l.status === 'approved' && l.start_date < dayKey(weekEnd) && l.end_date >= dayKey(week) && people.get(l.profile_id)?.on_planning !== false);
   const pendingLeaves = allLeaves.filter((l) => l.status === 'pending');
   const pendingSwaps = (swaps.data ?? []).filter((w) => w.status === 'pending');
   const myLeaves = allLeaves.filter((l) => l.profile_id === me.id);
@@ -214,7 +219,7 @@ export default function Planning() {
         )}
       </Section>
 
-      <Section title="Vue de la semaine">
+      <Section title="Vue de la semaine" right={editor && !pin && <button type="button" className="link" onClick={() => setWhoSheet(true)} data-testid="planning-who">Qui afficher</button>}>
         <div className="scroll-x">
           <table className="week">
             <thead>
@@ -224,7 +229,7 @@ export default function Planning() {
               </tr>
             </thead>
             <tbody>
-              {active.map((p) => (
+              {shown.map((p) => (
                 <tr key={p.id}>
                   <th>{p.first_name}</th>
                   {days.map((d) => {
@@ -253,6 +258,9 @@ export default function Planning() {
             </tbody>
           </table>
         </div>
+        {editor && hiddenCount > 0 && (
+          <p className="note" data-testid="planning-hidden-note">{hiddenCount === 1 ? '1 personne est masquée' : `${hiddenCount} personnes sont masquées`} du planning. Touche « Qui afficher » pour changer.</p>
+        )}
         {editor && <p className="note">Touche une case vide pour ajouter un service, ou un service pour le modifier.</p>}
         {list.some((s) => s.source === 'sheet') && (
           <p className="note" data-testid="planning-sheet-note">Les services avec un trait à gauche viennent de l'onglet « Planning équipe » du tableau de bord : ils se mettent à jour tout seuls quand le fichier change. Chacun est prévenu quand son planning change.</p>
@@ -320,7 +328,8 @@ export default function Planning() {
         </div>
       </div>
 
-      {editing && <ShiftSheet editing={editing} team={active} sites={(sites.data ?? []).filter((s) => s.active)} leaves={allLeaves} onClose={closeEdit} />}
+      {whoSheet && <WhoSheet team={active} onClose={closeWho} />}
+      {editing && <ShiftSheet editing={editing} team={shown} sites={(sites.data ?? []).filter((s) => s.active)} leaves={allLeaves} onClose={closeEdit} />}
       {leaveSheet && <LeaveSheet me={me} team={active} onClose={closeLeave} />}
       {arret && <DocumentSheet profileId={me.id} category="arret" onClose={closeArret} />}
       {swapSheet && <SwapSheet me={me} team={active} onClose={closeSwap} />}
@@ -564,6 +573,48 @@ function SwapSheet({ me, team, onClose }: { me: Profile; team: Profile[]; onClos
           <p className="note">Le service ne change de main qu'après l'accord du gérant.</p>
         </form>
       )}
+    </Sheet>
+  );
+}
+
+/** Qui apparaît sur le planning : une case par personne, enregistrée tout de suite. */
+function WhoSheet({ team, onClose }: { team: Profile[]; onClose: () => void }) {
+  const toast = useToast();
+  const refresh = useRefresh();
+  const [busy, setBusy] = useState('');
+  // La case change tout de suite ; elle revient en arrière si la base refuse.
+  const [local, setLocal] = useState<Record<string, boolean>>({});
+  async function toggle(p: Profile, show: boolean) {
+    setBusy(p.id);
+    setLocal((l) => ({ ...l, [p.id]: show }));
+    const { error } = await supabase.rpc('set_on_planning', { p_id: p.id, p_show: show });
+    if (!error) await refresh('team');
+    setBusy('');
+    if (error) {
+      setLocal((l) => ({ ...l, [p.id]: !show }));
+      return toast(frError(error), 'bad');
+    }
+    toast(show ? `${p.first_name} : de nouveau sur le planning` : `${p.first_name} : retiré du planning`);
+  }
+  return (
+    <Sheet title="Qui afficher sur le planning" onClose={onClose}>
+      <p className="note">Décoche une personne pour la retirer du planning de toute l'équipe. Ses services restent : elle les voit sur son écran Aujourd'hui et reçoit toujours les e-mails quand son planning change.</p>
+      <div className="list">
+        {team.map((p) => {
+          const on = local[p.id] ?? p.on_planning !== false;
+          return (
+            <label className="row" key={p.id} style={{ gap: 10 }}>
+              <input type="checkbox" checked={on} disabled={busy !== ''} onChange={(e) => void toggle(p, e.target.checked)}
+                style={{ width: 22, height: 22, flex: 'none' }} data-who={p.first_name} aria-label={`Afficher ${fullName(p)} sur le planning`} />
+              <Avatar p={p} />
+              <div className="grow">
+                <span className="t">{fullName(p)}</span>
+                <span className="sub">{busy === p.id ? 'Enregistrement…' : on ? (p.job || 'Sur le planning') : 'Masqué du planning'}</span>
+              </div>
+            </label>
+          );
+        })}
+      </div>
     </Sheet>
   );
 }
