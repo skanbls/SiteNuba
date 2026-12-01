@@ -1897,6 +1897,69 @@ async function main() {
   await weekRow(boss, 'Théo').waitFor();
   step('planning : le gérant choisit qui apparaît sur le planning ; un équipier ne le peut pas');
 
+  // 13 sexdecies. Notifications de l'appli : le gérant voit l'installation, Théo les active, son planning publié le notifie.
+  await boss.goto(APP + '#/reglages');
+  await boss.locator('[data-push-ready="non"]').waitFor();
+  assert.equal(psql(`select function_url from public.push_config`), 'http://127.0.0.1:54321/functions/v1/push', "l'adresse de la fonction est apprise");
+  await boss.getByTestId('push-admin').click();
+  await see(boss, 'Enforce JWT verification');
+  await shot(boss, '13zm-notifications-installer');
+  await boss.getByRole('button', { name: 'Fermer' }).click();
+  // Ce que ferait la fonction à son premier appel : ses clés (inventées ici).
+  const { publicKey: vapidPub } = require('node:crypto').generateKeyPairSync('ec', { namedCurve: 'P-256' });
+  const vapidRaw = vapidPub.export({ format: 'jwk' });
+  const vapidB64 = Buffer.concat([Buffer.from([4]), Buffer.from(vapidRaw.x, 'base64url'), Buffer.from(vapidRaw.y, 'base64url')]).toString('base64url');
+  psql(`insert into vault.decrypted_secrets (name, decrypted_secret) values ('push_vapid_private', '{"d":"test"}'); update public.push_config set public_key = '${vapidB64}' where true`);
+  // Le téléphone de Théo : pas de vrai service de notifications dans le banc d'essai, on imite pushManager.
+  await theo.context().addInitScript(() => {
+    let sub = null;
+    // Chromium sans écran refuse toujours les notifications : on imite l'accord du téléphone.
+    let perm = 'default';
+    Object.defineProperty(Notification, 'permission', { get: () => perm });
+    Notification.requestPermission = async () => (perm = 'granted');
+    const fakeSub = (key) => ({
+      endpoint: 'https://push.example.test/theo', options: { applicationServerKey: key.buffer },
+      toJSON: () => ({ endpoint: 'https://push.example.test/theo', keys: { p256dh: 'B'.repeat(87), auth: 'a'.repeat(22) } }),
+      unsubscribe: async () => { sub = null; return true; },
+    });
+    const reg = {
+      scope: location.origin + '/', update: async () => {}, installing: null, waiting: null, active: null, addEventListener: () => {},
+      pushManager: { getSubscription: async () => sub, subscribe: async (o) => (sub = fakeSub(o.applicationServerKey)) },
+    };
+    if (navigator.serviceWorker) {
+      Object.defineProperty(navigator.serviceWorker, 'ready', { get: () => Promise.resolve(reg) });
+      navigator.serviceWorker.getRegistration = async () => reg;
+    }
+  });
+  await theo.goto(APP + '#/');
+  await theo.reload();
+  const invite = theo.getByTestId('push-invite');
+  await invite.waitFor();
+  await noOverflow(theo, 'invitation aux notifications');
+  await shot(theo, '13zm-notifications-invitation');
+  await invite.getByRole('button', { name: 'Activer' }).click();
+  await see(theo, 'Notifications activées');
+  await invite.waitFor({ state: 'detached' });
+  assert.equal(psql(`select device || ' ' || endpoint from public.push_subscriptions s join public.profiles p on p.id = s.profile_id where p.email = 'theo@nuba.test'`), 'Navigateur https://push.example.test/theo', 'appareil de Théo inscrit');
+  await theo.goto(APP + '#/compte');
+  await theo.locator('[data-push="on"]').waitFor();
+  psql(`delete from net.sent where true`);
+  await theo.getByRole('button', { name: 'Envoyer un essai' }).click();
+  await see(theo, "Notification d'essai envoyée");
+  assert.equal(psql(`select count(*) from public.push_outbox where kind = 'essai'`), '1', "l'essai attend la fonction");
+  assert.equal(psql(`select count(*) from net.sent where url = 'http://127.0.0.1:54321/functions/v1/push'`), '1', 'la fonction est appelée');
+  await shot(theo, '13zm-notifications-compte');
+  // Le gérant publie deux services pour Théo : une notification « Ton planning est publié ».
+  psql(`insert into public.shifts (profile_id, starts_at, ends_at, area) select id, (current_date + 20) + time '10:00', (current_date + 20) + time '14:00', 'Salle' from public.profiles where email = 'theo@nuba.test'
+        union all select id, (current_date + 21) + time '10:00', (current_date + 21) + time '14:00', 'Salle' from public.profiles where email = 'theo@nuba.test'`);
+  psql(`select public.send_shift_notices(now() + interval '6 minutes')`);
+  assert.equal(psql(`select payload ->> 'title' from public.push_outbox where kind = 'planning' order by id desc limit 1`), 'Ton planning est publié', 'notification de publication');
+  await theo.getByRole('button', { name: 'Désactiver' }).click();
+  await see(theo, 'Notifications coupées');
+  await theo.locator('[data-push="off"]').waitFor();
+  assert.equal(psql(`select count(*) from public.push_subscriptions`), '0', 'désinscrit');
+  step("notifications de l'appli : installation guidée pour le gérant, Théo les active, reçoit un essai, et son planning publié le notifie");
+
   // 14. Le gérant désactive Théo : il perd l'accès.
   await boss.goto(APP + '#/equipe');
   await boss.locator('button.row', { hasText: 'Théo Martin' }).click();

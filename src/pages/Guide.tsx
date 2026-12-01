@@ -115,6 +115,7 @@ const PARTS: Part[] = [
         <li>Pour donner un de tes services à un collègue : <B>Céder un service</B>, choisis qui le reprend. Le gérant valide, et le planning se met à jour.</li>
         <li>Tes heures travaillées sont dans <b>Pointeuse</b>.</li>
         <li>Quand un de tes services est ajouté, déplacé ou retiré, tu reçois un e-mail quelques minutes après, et l'écran Aujourd'hui l'affiche jusqu'à ce que tu touches <B>C'est noté</B>.</li>
+        <li>Pour être prévenu sur ton téléphone dès que ton planning est publié ou qu'il change : <b>Mon compte</b>, rubrique « Notifications », <B>Activer les notifications</B>. Sur iPhone, ouvre d'abord l'appli depuis l'écran d'accueil (elle doit être installée).</li>
       </ol>
     ),
   },
@@ -295,6 +296,7 @@ const PARTS: Part[] = [
         <li><b>Dossier des salariés</b> : colle le lien de ton dossier Drive dans Administration, Mercuriales, <B>Nouveau script</B>. L'appli en garde une copie, même arborescence (un dossier par personne, ses contrats, DPAE, bulletins…) : la comptable et toi téléchargez les fichiers sans passer par le Drive. Tout ce qui change dans le Drive suit tout seul, toutes les dix minutes.</li>
         <li><b>Pointeuse</b>, vue Équipe : corriger un pointage, <B>Exporter pour le comptable</B>.</li>
         <li><b>Planning</b> : <B>Service</B> pour planifier, <B>Recopier la semaine précédente</B>, et les demandes de congé et d'échange à accepter. Le planning peut aussi venir de l'onglet « Planning équipe » de ton fichier tableau de bord : le script Google l'envoie toutes les dix minutes, et chacun est prévenu des changements. <B>Qui afficher</B> (dans Vue de la semaine) retire une personne du planning de l'équipe, sans toucher à ses services.</li>
+        <li><b>Notifications de l'appli</b> (Administration) : à installer une fois dans Supabase en suivant les étapes de <B>Installer</B>. Ensuite, chacun les active dans Mon compte.</li>
         <li><b>Livraisons et stocks</b> : le catalogue vient de l'onglet PRIX INGREDIENTS de la mercuriale Nuba (par le script Google). Dans Administration, « Livraisons et stocks » explique comment activer la lecture des bons ; tu reçois un e-mail à chaque écart de livraison.</li>
         <li><b>Fermeture de caisse</b> : rubrique <B>Historique</B> pour revoir chaque soir, corriger une fermeture et exporter le mois. Le tableau de bord montre le CA, les couverts, le ticket moyen et les écarts ; les totaux de chaque semaine vont aussi dans « Saisie hebdo » du fichier. L'accès « Caisse » se confie à un responsable.</li>
       </ul>

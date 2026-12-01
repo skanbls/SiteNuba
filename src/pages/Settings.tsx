@@ -4,6 +4,7 @@ import { Icon, type IconName } from '../components/Icon';
 import { RightsPicker } from '../components/Rights';
 import { Avatar, Field, Layout, Loading, Section, Sheet, Spinner, useToast } from '../components/ui';
 import { useQuery } from '@tanstack/react-query';
+import pushSource from '../../supabase/functions/push/index.ts?raw';
 import { buildAppsScript, folderId, sheetId } from '../lib/appsScript';
 import { useAccountants, useAccountingSettings, useAllRights, useDashboard, useDeliverySettings, useDriveSource, useEmailLog, useEmailSettings, useKiosks, useMercSources, useRefresh, useSites, useTeam } from '../lib/data';
 import { EMPTY_DELIVERY, type DeliverySettings } from '../lib/delivery';
@@ -222,6 +223,8 @@ export default function Settings() {
         </div>
 
         <div className="stack">
+          <PushAdmin />
+
           <Section title="E-mails" right={<button type="button" className="link" onClick={() => setMailSheet(true)}>Régler</button>}>
             {mail.isLoading ? <Loading /> : mail.error ? <div className="list"><p className="empty err">{frError(mail.error)}</p></div> : (
               <div className="list">
@@ -1039,5 +1042,81 @@ function PairCodeSheet({ label, code, onClose }: { label: string; code: string; 
       <p className="note">L'appareil relié s'ouvrira ensuite toujours sur la borne. S'il remplace un autre appareil, l'ancien n'affichera plus le code de pointage.</p>
       <button type="button" className="btn pri block" onClick={onClose}>C'est fait</button>
     </Sheet>
+  );
+}
+
+/** Notifications de l'appli (migration 0033) : la fonction « push » à installer une fois, et son état. */
+function PushAdmin() {
+  const toast = useToast();
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const fnUrl = `${(projectUrl ?? '').replace(/\/$/, '')}/functions/v1/push`;
+  const st = useQuery({
+    queryKey: ['push-status'],
+    queryFn: async () => {
+      const read = async () => {
+        const { data, error } = await supabase.rpc('push_status');
+        if (error) throw error;
+        return data as { function_url: string; ready: boolean; devices: number; people: number; sent_today: number; waiting: number; last_error: string };
+      };
+      let d = await read();
+      // La base apprend l'adresse de la fonction : celle du projet de l'appli.
+      if (d.function_url !== fnUrl && projectUrl) {
+        const { error } = await supabase.rpc('push_setup', { p_function_url: fnUrl });
+        if (!error) d = await read();
+      }
+      return d;
+    },
+  });
+  async function check() {
+    setBusy(true);
+    const r = await supabase.functions.invoke('push', { body: {} });
+    setBusy(false);
+    await st.refetch();
+    const ok = !r.error && (r.data as { ok?: boolean } | null)?.ok;
+    toast(ok ? 'La fonction répond : les notifications sont prêtes.' : "La fonction ne répond pas encore. Vérifie qu'elle s'appelle « push » et que « Enforce JWT verification » est décoché.", ok ? undefined : 'bad');
+    if (ok) setOpen(false);
+  }
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(pushSource);
+      toast('Code copié');
+    } catch {
+      toast('Copie impossible ici : sélectionne le code dans le cadre et copie-le.', 'bad');
+    }
+  }
+  const d = st.data;
+  return (
+    <Section title="Notifications de l'appli" right={<button type="button" className="link" onClick={() => setOpen(true)} data-testid="push-admin">{d?.ready ? 'Installation' : 'Installer'}</button>}>
+      {st.isLoading ? <Loading /> : st.error ? <div className="list"><p className="empty err">{frError(st.error)}</p></div> : (
+        <div className="list">
+          <div className="row wrap" data-push-ready={d?.ready ? 'oui' : 'non'}>
+            <div className="grow">
+              <span className="t">{d?.ready ? 'Prêtes' : 'Pas encore installées'}</span>
+              <span className="sub">{d?.ready
+                ? `${plural(d.people, 'personne')} sur ${plural(d.devices, 'appareil')} · ${plural(d.sent_today, 'notification')} envoyée${d.sent_today > 1 ? 's' : ''} en 24 h${d.waiting ? ` · ${d.waiting} en attente` : ''}`
+                : "Une petite fonction à coller une fois dans Supabase. Ensuite, chacun active les notifications dans Mon compte et est prévenu quand son planning est publié ou change."}</span>
+              {d?.last_error && <span className="sub" style={{ color: 'var(--warn)' }}>Dernière erreur : {d.last_error}</span>}
+            </div>
+          </div>
+        </div>
+      )}
+      {open && (
+        <Sheet title="Installer les notifications" onClose={() => setOpen(false)}>
+          <ol className="steps">
+            <li>Touche <b>Copier le code</b> ci-dessous.</li>
+            <li>Dans Supabase, ouvre <b>Edge Functions</b>, puis <b>Deploy a new function</b> et <b>Via Editor</b>.</li>
+            <li>Nomme-la <b>push</b> (en minuscules), remplace tout le contenu par le code copié, puis <b>Deploy function</b>.</li>
+            <li>Dans les réglages de la fonction (<b>Details</b>), décoche <b>Enforce JWT verification</b> et enregistre.</li>
+            <li>Reviens ici et touche <b>Vérifier</b>. Aucune clé à recopier : elles sont créées toutes seules et gardées dans le coffre de Supabase.</li>
+          </ol>
+          <div className="acts">
+            <button type="button" className="btn" onClick={() => void copy()}>Copier le code</button>
+            <button type="button" className="btn pri" disabled={busy} onClick={() => void check()}>{busy ? <Spinner /> : 'Vérifier'}</button>
+          </div>
+          <textarea className="in" readOnly value={pushSource} rows={6} aria-label="Code de la fonction push" style={{ fontFamily: 'ui-monospace, monospace', fontSize: 12 }} onFocus={(e) => e.currentTarget.select()} />
+        </Sheet>
+      )}
+    </Section>
   );
 }

@@ -7,8 +7,10 @@ import { parseBoard } from '../lib/dashboard';
 import { useChecklists, useClosingToday, useDashboard, useEntries, useMyOpenEntry, useOpenEntries, usePendingBookings, useShiftChanges, useShifts, useSiteWeekly, useTeam, useTodayTasks } from '../lib/data';
 import { forMeToday, forMeTomorrow, isLate } from '../lib/checklists';
 import { netChanges } from '../lib/shiftChanges';
+import { PushInvite } from '../components/PushCard';
+import { hasKiosk } from './Kiosk';
 import { norm } from '../lib/production';
-import { useMe } from '../lib/session';
+import { useMe, useSession } from '../lib/session';
 import { frError, supabase } from '../lib/supabase';
 import { addDays, dayKey, fmtDayLong, fmtDur, fmtTime, fromDayKey, periodRange, workedMs } from '../lib/time';
 import { EVENT_KIND, fullName, type Shift, type ShiftChange, type TimeEntry } from '../lib/types';
@@ -21,6 +23,7 @@ const startOfToday = () => {
 /** Accueil : où j'en suis, et pour les responsables, qui est là. */
 export default function Today() {
   const me = useMe();
+  const { pin } = useSession();
   const manager = me.role !== 'equipier';
   // Gérants : l'état de la trésorerie et les alertes du tableau de bord financier.
   const dash = useDashboard(me.role === 'gerant');
@@ -81,6 +84,8 @@ export default function Today() {
       </div>
 
       {changes.length > 0 && <PlanningChanged changes={changes} />}
+
+      {!pin && !hasKiosk() && <PushInvite />}
 
       {t && (
         <Section title="À faire aujourd'hui">

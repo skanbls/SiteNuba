@@ -46,7 +46,11 @@ begin
   return v;
 end $$;
 create schema vault;
-create table vault.decrypted_secrets (name text primary key, decrypted_secret text);
+create table vault.decrypted_secrets (name text primary key, decrypted_secret text, id uuid not null default gen_random_uuid());
+create function vault.create_secret(new_secret text, new_name text default null, new_description text default '') returns uuid
+language sql as $$ insert into vault.decrypted_secrets (name, decrypted_secret) values (new_name, new_secret) returning id $$;
+create function vault.update_secret(secret_id uuid, new_secret text default null) returns void
+language sql as $$ update vault.decrypted_secrets set decrypted_secret = new_secret where id = secret_id $$;
 
 -- Imitation du stockage de fichiers de Supabase (Storage) : seulement ce que les règles d'accès utilisent.
 -- Le service Storage écrit dans storage.objects avec le rôle de la personne : les règles RLS s'appliquent.

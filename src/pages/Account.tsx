@@ -2,6 +2,7 @@ import { useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { DocRow, DocumentSheet } from '../components/Documents';
 import { Icon } from '../components/Icon';
+import { PushSettings } from '../components/PushCard';
 import { Chips, Field, Layout, Section, Spinner, useToast } from '../components/ui';
 import { useMyDocuments } from '../lib/data';
 import { useMe, useSession } from '../lib/session';
@@ -116,6 +117,12 @@ export default function Account() {
               <button className="btn" disabled={busy}>{busy ? <Spinner /> : me.has_pin ? 'Changer mon code PIN' : 'Enregistrer mon code PIN'}</button>
             </form>
           </Section>
+
+          {!pin && !kiosk && (
+            <Section title="Notifications">
+              <PushSettings />
+            </Section>
+          )}
 
           {!pin && <Section title="Changer mon mot de passe">
             <form className="form" onSubmit={changePw}>
