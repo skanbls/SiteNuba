@@ -1074,7 +1074,15 @@ function PushAdmin() {
     setBusy(false);
     await st.refetch();
     const ok = !r.error && (r.data as { ok?: boolean } | null)?.ok;
-    toast(ok ? 'La fonction répond : les notifications sont prêtes.' : "La fonction ne répond pas encore. Vérifie qu'elle s'appelle « push » et que « Enforce JWT verification » est décoché.", ok ? undefined : 'bad');
+    // Ce que Supabase a répondu, pour dire quoi corriger.
+    const res = (r.error as { context?: Response } | null)?.context;
+    const status = res instanceof Response ? res.status : 0;
+    const detail = res instanceof Response ? await res.clone().json().then((j: { error?: string; message?: string }) => j.error || j.message || '', () => '') : '';
+    toast(ok ? 'La fonction répond : les notifications sont prêtes.'
+      : status === 404 ? "Supabase ne trouve pas de fonction nommée « push ». Dans Edge Functions, vérifie son nom exact (tout en minuscules) : sinon, crée-la à nouveau sous ce nom."
+      : status === 401 ? "La fonction existe, mais « Enforce JWT verification » est encore coché. Décoche-le dans ses réglages (Details), enregistre, puis réessaie."
+      : status >= 500 ? `La fonction existe mais s'arrête sur une erreur${detail ? ` : ${detail}` : ''}. As-tu bien collé la migration 0033 ?`
+      : "La fonction ne répond pas. Vérifie qu'elle s'appelle « push » et que « Enforce JWT verification » est décoché.", ok ? undefined : 'bad');
     if (ok) setOpen(false);
   }
   async function copy() {
