@@ -1962,6 +1962,52 @@ async function main() {
   assert.equal(psql(`select count(*) from public.push_subscriptions`), '0', 'désinscrit');
   step("notifications de l'appli : installation guidée pour le gérant, Théo les active, reçoit un essai, et son planning publié le notifie");
 
+  // 13 septdecies. Coupure : deux services le même jour pour Inès (midi puis soir).
+  const today = await boss.evaluate(() => {
+    const d = new Date();
+    const pad = (n) => String(n).padStart(2, '0');
+    return { key: `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`, label: d.toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' }) };
+  });
+  // La base compte en UTC, le navigateur à l'heure de Paris : on prend le jour du navigateur.
+  const inesToday = `profile_id = (select id from public.profiles where email = 'ines@nuba.test')
+        and starts_at >= '${today.key}'::timestamp at time zone 'Europe/Paris' and starts_at < ('${today.key}'::timestamp + interval '1 day') at time zone 'Europe/Paris'`;
+  psql(`delete from public.shifts where ${inesToday}`);
+  await boss.goto(APP + '#/planning');
+  await boss.reload();
+  await boss.getByRole('button', { name: `Ajouter un service pour Inès le ${today.label}` }).click();
+  assert.equal(await boss.inputValue('#shift-day'), today.key, 'le jour touché est prérempli');
+  await boss.getByRole('button', { name: 'Ajouter une coupure' }).click();
+  assert.equal(await boss.inputValue('#shift-start'), '10:00', 'une coupure propose le midi…');
+  assert.equal(await boss.inputValue('#shift-start2'), '18:30', '… puis le soir');
+  await boss.fill('#shift-area', 'Salle');
+  await boss.fill('#shift-start2', '14:00');
+  await boss.getByRole('button', { name: 'Enregistrer' }).click();
+  await see(boss, 'La reprise doit commencer après la fin du premier service');
+  await boss.fill('#shift-start2', '18:30');
+  await shot(boss, '13zn-planning-coupure');
+  await boss.getByRole('button', { name: 'Enregistrer' }).click();
+  await see(boss, 'Coupure ajoutée : 2 services');
+  assert.equal(psql(`select string_agg(to_char(starts_at at time zone 'Europe/Paris', 'HH24:MI') || '-' || to_char(ends_at at time zone 'Europe/Paris', 'HH24:MI'), ' ' order by starts_at)
+        from public.shifts where ${inesToday}`),
+    '10:00-14:30 18:30-23:00', 'deux services pour Inès ce jour-là');
+  const inesRow = boss.locator('table.week tbody tr', { has: boss.locator('th', { hasText: 'Inès' }) });
+  await inesRow.getByRole('button', { name: /^Inès, .*10:00/ }).waitFor();
+  await inesRow.getByRole('button', { name: /^Inès, .*18:30/ }).waitFor();
+  // Un troisième service s'ajoute aussi par le petit « + » sous ceux déjà posés.
+  await boss.getByRole('button', { name: `Ajouter un autre service pour Inès le ${today.label}` }).click();
+  assert.equal(await boss.inputValue('#shift-day'), today.key, 'le petit « + » préremplit le jour');
+  await boss.fill('#shift-start', '12:00');
+  await boss.fill('#shift-end', '13:00');
+  await boss.getByRole('button', { name: 'Enregistrer' }).click();
+  await see(boss, 'déjà un service sur ce créneau');
+  await boss.getByRole('button', { name: 'Fermer' }).click();
+  await shot(boss, '13zn-planning-coupure-semaine');
+  // Sur Aujourd'hui, l'équipe du jour garde une ligne pour Inès, avec ses deux services.
+  await boss.goto(APP + '#/');
+  await boss.locator('[data-team-today="Inès"]').getByText('Salle · 10:00 – 14:30 puis 18:30 – 23:00').waitFor();
+  await noOverflow(boss, 'équipe du jour avec une coupure');
+  step("planning : une coupure met deux services le même jour, sans chevauchement ; l'équipe du jour les montre sur une ligne");
+
   // 14. Le gérant désactive Théo : il perd l'accès.
   await boss.goto(APP + '#/equipe');
   await boss.locator('button.row', { hasText: 'Théo Martin' }).click();

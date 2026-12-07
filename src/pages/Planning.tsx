@@ -250,6 +250,9 @@ export default function Planning() {
                         {mine.length === 0 && (away ? null : editor ? (
                           <button type="button" className="add" onClick={() => setEditing({ profileId: p.id, day: k })} aria-label={`Ajouter un service pour ${p.first_name} le ${fmtDateShort(d)}`}>+</button>
                         ) : <span className="off">Repos</span>)}
+                        {mine.length > 0 && editor && !away && (
+                          <button type="button" className="add more" onClick={() => setEditing({ profileId: p.id, day: k })} aria-label={`Ajouter un autre service pour ${p.first_name} le ${fmtDateShort(d)}`}>+</button>
+                        )}
                       </td>
                     );
                   })}
@@ -261,7 +264,7 @@ export default function Planning() {
         {editor && hiddenCount > 0 && (
           <p className="note" data-testid="planning-hidden-note">{hiddenCount === 1 ? '1 personne est masquée' : `${hiddenCount} personnes sont masquées`} du planning. Touche « Qui afficher » pour changer.</p>
         )}
-        {editor && <p className="note">Touche une case vide pour ajouter un service, ou un service pour le modifier.</p>}
+        {editor && <p className="note">Touche une case vide pour ajouter un service, ou un service pour le modifier. Pour une coupure, touche le petit « + » sous le premier service, ou « Ajouter une coupure » en créant le service.</p>}
         {list.some((s) => s.source === 'sheet') && (
           <p className="note" data-testid="planning-sheet-note">Les services avec un trait à gauche viennent de l'onglet « Planning équipe » du tableau de bord : ils se mettent à jour tout seuls quand le fichier change. Chacun est prévenu quand son planning change.</p>
         )}
@@ -349,6 +352,10 @@ function ShiftSheet({ editing, team, sites, leaves, onClose }: { editing: Exclud
   const [area, setArea] = useState(old?.area ?? '');
   const [site, setSite] = useState(old?.site_id ?? sites[0]?.id ?? '');
   const [note, setNote] = useState(old?.note ?? '');
+  // Coupure : un second service le même jour (même personne, poste, lieu et note).
+  const [split, setSplit] = useState(false);
+  const [start2, setStart2] = useState('18:30');
+  const [end2, setEnd2] = useState('23:00');
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
   const [confirm, setConfirm] = useState(false);
@@ -359,14 +366,30 @@ function ShiftSheet({ editing, team, sites, leaves, onClose }: { editing: Exclud
     if (!who) return setErr('Choisis la personne.');
     if (!day || !start || !end) return setErr('Indique le jour et les heures.');
     const row = { profile_id: who, site_id: site || null, area, note, ...shiftRange(day, start, end) };
+    const rows = [row];
+    if (!old && split) {
+      if (!start2 || !end2) return setErr('Indique les heures de la reprise.');
+      const second = { ...row, ...shiftRange(day, start2, end2) };
+      if (second.starts_at < row.ends_at) return setErr('La reprise doit commencer après la fin du premier service. Vérifie les heures.');
+      rows.push(second);
+    }
     setBusy(true);
     setErr('');
-    const { error } = old ? await supabase.from('shifts').update(row).eq('id', old.id) : await supabase.from('shifts').insert(row);
+    const { error } = old ? await supabase.from('shifts').update(row).eq('id', old.id) : await supabase.from('shifts').insert(rows);
     setBusy(false);
     if (error) return setErr(/shifts_length/.test(error.message) ? "Un service ne peut pas dépasser 16 heures. Vérifie les heures." : frError(error));
     await refresh('shifts');
-    toast(old ? 'Service modifié' : 'Service ajouté');
+    toast(old ? 'Service modifié' : rows.length > 1 ? 'Coupure ajoutée : 2 services' : 'Service ajouté');
     onClose();
+  }
+
+  function addSplit() {
+    // Sans heure choisie, on propose une coupure classique : midi puis soir.
+    if (start === '18:00' && end === '00:00') {
+      setStart('10:00');
+      setEnd('14:30');
+    }
+    setSplit(true);
   }
 
   async function remove() {
@@ -400,6 +423,22 @@ function ShiftSheet({ editing, team, sites, leaves, onClose }: { editing: Exclud
             <input className="in" id="shift-end" type="time" value={end} onChange={(e) => setEnd(e.target.value)} required />
           </Field>
         </div>
+        {!old && (split ? (
+          <fieldset className="split" data-testid="shift-split">
+            <legend>Coupure : reprise le même jour</legend>
+            <div className="two">
+              <Field label="Reprise">
+                <input className="in" id="shift-start2" type="time" value={start2} onChange={(e) => setStart2(e.target.value)} required />
+              </Field>
+              <Field label="Fin">
+                <input className="in" id="shift-end2" type="time" value={end2} onChange={(e) => setEnd2(e.target.value)} required />
+              </Field>
+            </div>
+            <button type="button" className="btn sm" onClick={() => setSplit(false)}>Retirer la coupure</button>
+          </fieldset>
+        ) : (
+          <button type="button" className="btn sm" onClick={addSplit}><Icon name="plus" size={16} />Ajouter une coupure</button>
+        ))}
         <Field label="Poste">
           <input className="in" id="shift-area" list="shift-areas" value={area} onChange={(e) => setArea(e.target.value)} placeholder="Salle, Bar, Cuisine…" maxLength={40} />
           <datalist id="shift-areas">{AREAS.map((a) => (<option key={a} value={a} />))}</datalist>

@@ -321,25 +321,33 @@ function TeamToday({ shifts: all, hidden, open, entries, name }: { shifts: Shift
   const shifts = all.filter((s) => !hidden(s.profile_id));
   const extra = open.filter((e) => !planned.has(e.profile_id));
   if (shifts.length === 0 && extra.length === 0) return <p className="empty">Personne n'est prévu ni présent pour l'instant.</p>;
-  const status = (s: Shift) => {
+  // Une personne avec une coupure a plusieurs services : une seule ligne, et l'état suit le service en cours ou le prochain.
+  const byPerson = new Map<string, Shift[]>();
+  for (const s of [...shifts].sort((a, b) => a.starts_at.localeCompare(b.starts_at))) byPerson.set(s.profile_id, [...(byPerson.get(s.profile_id) ?? []), s]);
+  const status = (list: Shift[]) => {
+    const s = list.find((x) => new Date(x.ends_at).getTime() > now) ?? list[list.length - 1];
     const live = open.find((e) => e.profile_id === s.profile_id);
     if (live) return live.time_breaks.some((b) => !b.ended_at) ? <span className="pill warn">En pause</span> : <span className="pill ok">En service depuis {fmtTime(live.clock_in)}</span>;
-    const done = entries.find((e) => e.profile_id === s.profile_id && e.clock_out);
+    // Un départ ne compte que pour ce service : le pointage du midi ne vaut pas pour la reprise du soir.
+    const from = new Date(s.starts_at).getTime() - 60 * 60_000;
+    const done = entries.find((e) => e.profile_id === s.profile_id && e.clock_out && new Date(e.clock_out).getTime() > from);
     if (done) return <span className="pill">Parti à {fmtTime(done.clock_out!)}</span>;
     if (now > new Date(s.starts_at).getTime() + 10 * 60_000 && now < new Date(s.ends_at).getTime()) return <span className="pill bad">En retard</span>;
     if (now >= new Date(s.ends_at).getTime()) return <span className="pill bad">Pas pointé</span>;
-    return <span className="pill">Prévu à {fmtTime(s.starts_at)}</span>;
+    return <span className="pill">{list.indexOf(s) > 0 ? 'Reprise' : 'Prévu'} à {fmtTime(s.starts_at)}</span>;
   };
   return (
     <>
-      {shifts.map((s) => (
-        <div className="row wrap" key={s.id}>
-          <Avatar p={name(s.profile_id)} />
+      {[...byPerson.entries()].map(([id, list]) => (
+        <div className="row wrap" key={id} data-team-today={name(id)?.first_name}>
+          <Avatar p={name(id)} />
           <div className="grow">
-            <span className="t">{fullName(name(s.profile_id))}</span>
-            <span className="sub num">{s.area ? `${s.area} · ` : ''}{fmtTime(s.starts_at)} – {fmtTime(s.ends_at)}</span>
+            <span className="t">{fullName(name(id))}</span>
+            <span className="sub num">{list.every((s) => s.area === list[0].area)
+              ? `${list[0].area ? `${list[0].area} · ` : ''}${list.map((s) => `${fmtTime(s.starts_at)} – ${fmtTime(s.ends_at)}`).join(' puis ')}`
+              : list.map((s) => `${s.area ? `${s.area} ` : ''}${fmtTime(s.starts_at)} – ${fmtTime(s.ends_at)}`).join(' puis ')}</span>
           </div>
-          {status(s)}
+          {status(list)}
         </div>
       ))}
       {extra.map((e) => (
