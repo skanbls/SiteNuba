@@ -894,8 +894,8 @@ function MailSheet({ settings, onClose }: { settings: EmailSettings; onClose: ()
           <label className="row" style={{ padding: 0, gap: 10 }}>
             <input id="mail-remind-tasks" type="checkbox" checked={f.remind_tasks} onChange={flag('remind_tasks')} style={box} />
             <span className="grow">
-              <span className="t">Rappel des tâches la veille</span>
-              <span className="sub">Entre 16 h et 21 h, à chaque personne au planning le lendemain : les listes de la semaine ou du mois prévues à son poste. Toi, si personne n'est prévu.</span>
+              <span className="t">M'alerter des tâches sans personne au planning</span>
+              <span className="sub">Entre 16 h et 21 h, la veille : les listes de la semaine ou du mois prévues demain dont le poste n'a personne au planning. L'équipe, elle, voit ses tâches sur Aujourd'hui, sans e-mail.</span>
               {reminders.data?.scheduled && reminders.data.tasks_sent_today !== undefined && <span className="sub">{reminders.data.tasks_sent_today} rappel{reminders.data.tasks_sent_today > 1 ? 's' : ''} de tâches ces dernières 24 heures</span>}
             </span>
           </label>
@@ -904,8 +904,8 @@ function MailSheet({ settings, onClose }: { settings: EmailSettings; onClose: ()
           <label className="row" style={{ padding: 0, gap: 10 }}>
             <input id="mail-planning" type="checkbox" checked={f.notify_planning} onChange={flag('notify_planning')} style={box} />
             <span className="grow">
-              <span className="t">Prévenir l'équipe quand son planning change</span>
-              <span className="sub">Service ajouté, déplacé ou retiré, dans l'appli ou dans l'onglet « Planning équipe » : un e-mail récapitulatif à la personne, 5 minutes après le dernier changement. Elle le voit aussi sur Aujourd'hui.</span>
+              <span className="t">Prévenir l'équipe quand son planning est publié ou change</span>
+              <span className="sub">Service ajouté, déplacé ou retiré, dans l'appli ou dans l'onglet « Planning équipe » : un e-mail récapitulatif à la personne, 5 minutes après le dernier changement. Elle le voit aussi sur Aujourd'hui. C'est le seul e-mail que l'équipe reçoit de l'appli : ni rappel de tâches, ni avis de bulletin de paie.</span>
               {reminders.data?.scheduled && reminders.data.planning_sent_today !== undefined && <span className="sub">{reminders.data.planning_sent_today} e-mail{reminders.data.planning_sent_today > 1 ? 's' : ''} de planning ces dernières 24 heures</span>}
             </span>
           </label>
@@ -925,12 +925,6 @@ function MailSheet({ settings, onClose }: { settings: EmailSettings; onClose: ()
           <label className="row" style={{ padding: 0, gap: 10 }}>
             <input id="mail-documents" type="checkbox" checked={f.notify_documents} onChange={flag('notify_documents')} style={box} />
             <span className="grow"><span className="t">Prévenir la comptable à chaque document envoyé</span><span className="sub">Arrêt de travail, pièce d'identité… et toi, pour les arrêts. Sans pièce jointe : elle l'ouvre dans son espace.</span></span>
-          </label>
-        )}
-        {f.notify_payslips !== undefined && (
-          <label className="row" style={{ padding: 0, gap: 10 }}>
-            <input id="mail-payslips" type="checkbox" checked={f.notify_payslips} onChange={flag('notify_payslips')} style={box} />
-            <span className="grow"><span className="t">Prévenir chaque salarié de son bulletin de paie</span><span className="sub">Dès qu'il est déposé, à l'adresse e-mail de sa fiche. Sans pièce jointe.</span></span>
           </label>
         )}
         {f.notify_delivery !== undefined && (

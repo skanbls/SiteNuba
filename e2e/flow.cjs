@@ -958,7 +958,7 @@ async function main() {
   await theo.getByRole('button', { name: "Pour moi aujourd'hui", pressed: true }).waitFor();
   await theo.locator('[data-list="Ouverture bar"]').waitFor();
   assert.equal(await theo.getByRole('group', { name: 'Listes' }).getByRole('button', { name: /^Ouverture cuisine/ }).count(), 0, 'seulement ses listes du jour');
-  // Inès, en salle demain, voit le rappel ; l'e-mail de la veille part pour elle.
+  // Inès, en salle demain, voit le rappel sur Aujourd'hui ; pas d'e-mail (l'équipe ne reçoit que son planning, 0034).
   await ines.goto(APP + '#/');
   await ines.reload();
   await ines.locator('[data-tomorrow]').getByText('Vitres de la salle (1 tâche)').waitFor();
@@ -969,7 +969,7 @@ async function main() {
      select count(*) from public.email_outbox where kind = 'rappel_taches' and to_email = 'ines@nuba.test' and body like '%Vitres de la salle (Salle) :%- Laver les vitres%';
      update public.email_settings set enabled = false, sender_email = '' where true;
      delete from public.email_outbox where kind = 'rappel_taches';`]).toString().trim().split('\n').filter((l) => !/^UPDATE|^DELETE/.test(l));
-  assert.equal(sent[1], '1', `l'e-mail de rappel part pour Inès (${sent.join(' / ')})`);
+  assert.equal(sent[1], '0', `pas d'e-mail de tâches pour Inès (${sent.join(' / ')})`);
   await boss.goto(APP + '#/reglages');
   await boss.getByRole('button', { name: 'Régler' }).click();
   assert.ok(await boss.locator('#mail-remind-tasks').isChecked(), 'le rappel des tâches est proposé');
@@ -1991,8 +1991,9 @@ async function main() {
         from public.shifts where ${inesToday}`),
     '10:00-14:30 18:30-23:00', 'deux services pour Inès ce jour-là');
   const inesRow = boss.locator('table.week tbody tr', { has: boss.locator('th', { hasText: 'Inès' }) });
-  await inesRow.getByRole('button', { name: /^Inès, .*10:00/ }).waitFor();
-  await inesRow.getByRole('button', { name: /^Inès, .*18:30/ }).waitFor();
+  const todayRe = today.label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  await inesRow.getByRole('button', { name: new RegExp(`^Inès, .*${todayRe}, 10:00 – 14:30`) }).waitFor();
+  await inesRow.getByRole('button', { name: new RegExp(`^Inès, .*${todayRe}, 18:30 – 23:00`) }).waitFor();
   // Un troisième service s'ajoute aussi par le petit « + » sous ceux déjà posés.
   await boss.getByRole('button', { name: `Ajouter un autre service pour Inès le ${today.label}` }).click();
   assert.equal(await boss.inputValue('#shift-day'), today.key, 'le petit « + » préremplit le jour');

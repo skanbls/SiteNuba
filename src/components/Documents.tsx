@@ -212,7 +212,7 @@ export function DocumentSheet({ profileId, name, forOther = false, category: fir
         {(category === 'arret' || category === 'accident') && (
           <p className="note">L'arrêt sera noté dans le planning à ces dates, et la comptable sera prévenue par e-mail. Garde l'original : il peut t'être demandé.</p>
         )}
-        <p className="note">{cat.month ? 'Le salarié le retrouve dans Mon compte et reçoit un e-mail.' : `Seuls le gérant et la comptable verront ce document${forOther ? '' : ', avec toi'}. Les responsables et tes collègues, non.`}</p>
+        <p className="note">{cat.month ? 'Le salarié le retrouve dans Mon compte.' : `Seuls le gérant et la comptable verront ce document${forOther ? '' : ', avec toi'}. Les responsables et tes collègues, non.`}</p>
         {err && <p className="err" role="alert">{err}</p>}
         <button className="btn pri block" disabled={busy}>{busy ? <Spinner /> : 'Envoyer'}</button>
       </form>
@@ -305,7 +305,7 @@ export async function deleteDocument(doc: StaffDocument): Promise<string> {
 
 /**
  * Déposer les bulletins d'un mois : une ligne par salarié, un PDF chacun.
- * Chaque salarié reçoit un e-mail et retrouve son bulletin dans Mon compte.
+ * Chaque salarié retrouve son bulletin dans Mon compte (pas d'e-mail : l'équipe ne reçoit que le planning).
  */
 export function PayslipSheet({ team, onClose }: { team: TeamDocuments; onClose: () => void }) {
   const toast = useToast();
@@ -362,7 +362,7 @@ export function PayslipSheet({ team, onClose }: { team: TeamDocuments; onClose: 
             </div>
           ))}
         </div>
-        <p className="note">Un PDF par salarié. Chacun retrouve le sien dans Mon compte, rubrique « Mes bulletins de paie », et reçoit un e-mail. Personne d'autre ne le voit, à part le gérant.</p>
+        <p className="note">Un PDF par salarié. Chacun retrouve le sien dans Mon compte, rubrique « Mes bulletins de paie ». Personne d'autre ne le voit, à part le gérant.</p>
         <button className="btn pri block" disabled={!!busy || chosen.length === 0}>
           {busy ? <><Spinner /> {busy}…</> : chosen.length ? `Déposer ${chosen.length} bulletin${chosen.length > 1 ? 's' : ''}` : 'Choisis au moins un bulletin'}
         </button>

@@ -41,8 +41,8 @@ begin
 end $$;
 reset role;
 do $$ begin
-  assert (select count(*) from public.email_outbox where kind = 'bulletin' and to_email = 'theo@nuba.fr'
-          and subject = 'Ton bulletin de paie de novembre 2026') = 1, 'Théo est prévenu par e-mail';
+  -- Depuis la 0034, l'équipe ne reçoit plus que les e-mails de son planning : Théo voit son bulletin dans l'appli.
+  assert not exists (select 1 from public.email_outbox where kind = 'bulletin' and to_email = 'theo@nuba.fr'), 'Théo n''est plus prévenu par e-mail';
   assert not exists (select 1 from public.email_outbox where kind = 'document' and subject like '%Théo%' and created_at > now() - interval '1 minute'
                      and to_email = 'paie@compta.fr'), 'la comptable n''est pas prévenue de son propre dépôt';
 end $$;

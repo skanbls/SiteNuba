@@ -29,6 +29,7 @@ En ligne : https://skanbls.github.io/SiteNuba/ (mise à jour automatique à chaq
 | | Planning depuis l'onglet « Planning équipe » du tableau de bord (semaines types et calendrier, six semaines à l'avance) ; chacun prévenu de tout changement de son planning (écran Aujourd'hui et e-mail récapitulatif) | **En ligne**, une fois la migration 0027 exécutée et le nouveau script Google installé ; e-mails planifiés dans Administration, E-mails (pg_cron) |
 | | Planning : choisir qui y apparaît (« Qui afficher », gérant ou responsable du planning) ; les services de la personne masquée restent | **En ligne**, une fois la migration 0032 exécutée |
 | | Notifications de l'appli sur les téléphones : planning publié ou modifié (avec l'e-mail récapitulatif) ; activation dans Mon compte, invitation sur Aujourd'hui | **En ligne**, une fois la migration 0033 exécutée et la fonction Edge « push » collée dans Supabase (Administration, Notifications de l'appli, Installer) |
+| | E-mails à l'équipe : seulement quand son planning est publié ou modifié (objet « Ton planning est publié » ou « Ton planning a changé ») ; plus de rappel des tâches ni d'avis de bulletin de paie par e-mail (tout reste dans l'appli). Le gérant, la comptable et les clients reçoivent leurs e-mails comme avant | **En ligne**, une fois la migration 0034 exécutée |
 | | Fiches process des plats Mijote : étapes de production, dressage, hygiène et photo du dressage, ouvertes depuis chaque commande, imprimables ; import d'un fichier de fiches préparé | **En ligne**, une fois la migration 0023 exécutée et le fichier de fiches importé (Production, Fiches) |
 | | Programmation du site dans Événements : soirées (quiz, DJ set, soirées à thème, concerts…), affiches, exposition et rendez-vous de la semaine, lus dans le fichier « Contenu du site » | **En ligne**, une fois la migration 0024 exécutée et le nouveau script Google installé (Administration, Mercuriales, 5e lien) |
 | | Réservations : demandes à valider au-delà d'un nombre de personnes (« demande reçue » puis « confirmée » ou refus), confirmation par e-mail des réservations prises par l'équipe, rappel la veille, e-mails mis en page avec le logo | **En ligne**, une fois la migration 0022 exécutée ; rappels à planifier dans Administration, E-mails (pg_cron) ; nouveau fichier du site remis au gérant |
@@ -136,7 +137,7 @@ L'appli se met à jour toute seule : elle cherche une nouvelle version à chaque
 
 ## Relier l'appli à Supabase
 
-Pour une base qui a déjà les scripts 0001 à 0003, `supabase/installation/0004-a-0009.sql` regroupe les six suivants en un seul collage, tout ou rien. Les migrations 0010 à 0033 se collent ensuite une par une ; elles aussi passent en entier ou pas du tout.
+Pour une base qui a déjà les scripts 0001 à 0003, `supabase/installation/0004-a-0009.sql` regroupe les six suivants en un seul collage, tout ou rien. Les migrations 0010 à 0034 se collent ensuite une par une ; elles aussi passent en entier ou pas du tout.
 
 1. Créer un projet sur supabase.com, région Europe.
 2. Dans **SQL Editor**, coller et exécuter les fichiers de `supabase/migrations/`, dans l'ordre de leur numéro.

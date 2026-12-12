@@ -80,7 +80,7 @@ const PARTS: Part[] = [
     body: (
       <ol>
         <li>Le jour où tu es au planning, tes listes s'affichent sur l'écran <b>Aujourd'hui</b> : celles de ton poste (salle, bar, cuisine) et celles de toute l'équipe. Dans Checklists, <B>Pour moi aujourd'hui</B> les garde seules ; <B>Toutes les listes</B> montre le reste.</li>
-        <li>Les tâches de la semaine ou du mois s'ajoutent le jour prévu. La veille, tu reçois un rappel par e-mail et l'écran Aujourd'hui l'annonce (« Demain, à ton poste »). Pas faites, elles restent marquées « En retard ».</li>
+        <li>Les tâches de la semaine ou du mois s'ajoutent le jour prévu. La veille, l'écran Aujourd'hui les annonce (« Demain, à ton poste »). Pas faites, elles restent marquées « En retard ».</li>
         <li>Choisis la liste en haut : ouverture du bar, fermeture de la cuisine…</li>
         <li>Touche une ligne pour la cocher : ton prénom et l'heure sont enregistrés.</li>
         <li>Une erreur ? Touche de nouveau ta case pour la décocher.</li>
@@ -111,10 +111,10 @@ const PARTS: Part[] = [
         <li>Pour un congé ou une absence : <B>Demander un congé</B>, choisis le motif (congés payés, récupération, événement familial…) et les dates, ou une demi-journée. Le gérant accepte ou refuse.</li>
         <li>Malade ? <B>Envoyer un arrêt de travail</B> : prends-le en photo, indique ses dates. Il est noté dans le planning et la comptable est prévenue. Tes collègues voient que tu es absent, pas pourquoi.</li>
         <li>Tes autres documents (pièce d'identité, carte Vitale, RIB…) s'envoient dans <b>Mon compte</b>, rubrique « Mes documents ». Seuls le gérant et la comptable les voient. Depuis ton téléphone, avec ton compte : pas depuis l'iPad.</li>
-        <li>Tes bulletins de paie arrivent dans <b>Mon compte</b>, rubrique « Mes bulletins de paie ». Un e-mail te prévient à chaque nouveau bulletin.</li>
+        <li>Tes bulletins de paie arrivent dans <b>Mon compte</b>, rubrique « Mes bulletins de paie ».</li>
         <li>Pour donner un de tes services à un collègue : <B>Céder un service</B>, choisis qui le reprend. Le gérant valide, et le planning se met à jour.</li>
         <li>Tes heures travaillées sont dans <b>Pointeuse</b>.</li>
-        <li>Quand un de tes services est ajouté, déplacé ou retiré, tu reçois un e-mail quelques minutes après, et l'écran Aujourd'hui l'affiche jusqu'à ce que tu touches <B>C'est noté</B>.</li>
+        <li>Quand ton planning est publié, ou qu'un de tes services est ajouté, déplacé ou retiré, tu reçois un e-mail quelques minutes après (c'est le seul e-mail que l'appli t'envoie), et l'écran Aujourd'hui l'affiche jusqu'à ce que tu touches <B>C'est noté</B>.</li>
         <li>Pour être prévenu sur ton téléphone dès que ton planning est publié ou qu'il change : <b>Mon compte</b>, rubrique « Notifications », <B>Activer les notifications</B>. Sur iPhone, ouvre d'abord l'appli depuis l'écran d'accueil (elle doit être installée).</li>
       </ol>
     ),

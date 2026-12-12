@@ -97,17 +97,14 @@ begin
   assert public.send_task_reminders((d + time '10:00') at time zone 'Europe/Paris') = 0, 'pas avant 16 h';
   assert public.send_task_reminders((d + time '22:00') at time zone 'Europe/Paris') = 0, 'pas après 21 h';
   n := public.send_task_reminders((d + time '18:00') at time zone 'Europe/Paris');
-  assert n = 2, 'Inès, et le gérant pour la cave sans personne : ' || n || ' ' || coalesce((select string_agg(to_email || ' / ' || subject, ' | ') from public.email_outbox where kind = 'rappel_taches'), '');
-  assert (select count(*) from public.email_outbox where kind = 'rappel_taches' and to_email = 'ines@nuba.fr'
-          and subject = 'Demain à la Nuba : une liste de tâches'
-          and body like '%tu es au planning (18 h – 23 h, salle)%Vitres essai (Salle) :%- Laver les vitres%- Essuyer les rebords%'
-          and body not like '%Bar essai%' and body not like '%Mois essai%') = 1, 'Inès reçoit ses tâches de demain : '
-          || coalesce((select body from public.email_outbox where kind = 'rappel_taches' and to_email = 'ines@nuba.fr'), 'rien');
+  -- Depuis la 0034, l'équipe ne reçoit plus que les e-mails de son planning : Inès voit ses tâches sur Aujourd'hui.
+  assert n = 1, 'seulement le gérant, pour la cave sans personne : ' || n || ' ' || coalesce((select string_agg(to_email || ' / ' || subject, ' | ') from public.email_outbox where kind = 'rappel_taches'), '');
+  assert not exists (select 1 from public.email_outbox where kind = 'rappel_taches' and to_email = 'ines@nuba.fr'), 'Inès ne reçoit plus d''e-mail de tâches';
   assert (select count(*) from public.email_outbox where kind = 'rappel_taches' and to_email = 'boss@nuba.fr'
           and body like '%Cave essai (poste Cave)%' and body not like '%Vitres%') = 1, 'le gérant : la cave n''a personne';
   assert not exists (select 1 from public.email_outbox where kind = 'rappel_taches' and to_email = 'theo@nuba.fr'), 'Théo n''est pas au planning demain';
   assert public.send_task_reminders((d + time '19:00') at time zone 'Europe/Paris') = 0, 'une seule fois par jour';
-  assert (select emails from public.task_reminder_days where day = d + 1) = 2, 'envoi noté';
+  assert (select emails from public.task_reminder_days where day = d + 1) = 1, 'envoi noté';
 end $$;
 
 -- Une liste déjà faite pour sa période n'est pas rappelée
