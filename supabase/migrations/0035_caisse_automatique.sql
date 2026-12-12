@@ -1,10 +1,12 @@
 -- =====================================================================
 -- Nuba Gestion · migration 0035 · fermeture de caisse automatique : Zelty (caisse) et Yavin (terminal CB)
 --
--- À exécuter une seule fois dans Supabase, après la 0034 :
+-- À exécuter dans Supabase, après la 0034 :
 --   SQL Editor > New query > coller tout ce fichier > Run.
 -- Supabase doit répondre « Success. No rows returned ».
 -- Tout passe ou rien ne passe : en cas d'erreur, la base reste comme avant.
+-- La relancer ne casse rien : elle ne crée rien deux fois et n'efface aucune donnée.
+-- Elle complète aussi la 0031 (factures des achats) si celle-ci n'est passée qu'en partie.
 --
 -- Le soir, l'équipe ne compte plus que les espèces. Le chiffre d'affaires, les tickets, les couverts et le
 -- détail par moyen de paiement viennent de Zelty ; le total du terminal CB et les pourboires viennent de Yavin.
@@ -23,25 +25,109 @@
 begin;
 
 do $$ begin
-  if to_regprocedure('public._expenses_with_receipts(uuid, jsonb)') is null or to_regclass('public.cash_expense_photos') is null then
-    raise exception 'Il manque la mise à jour 0031 (factures des achats de la caisse). Exécute-la d''abord, puis relance celle-ci (0035).';
+  if to_regprocedure('public.save_cash_closing(date, jsonb, boolean)') is null or to_regprocedure('public.closing_photo(date)') is null then
+    raise exception 'Il manque la mise à jour 0026 (fermeture de caisse). Exécute-la d''abord, puis relance celle-ci (0035).';
   end if;
   if to_regprocedure('public._email_queue(text, text, text, text)') is null then
     raise exception 'Il manque la mise à jour 0022 (e-mails). Exécute-la d''abord, puis relance celle-ci (0035).';
   end if;
 end $$;
 
+-- ---------- La 0031 (factures des achats payés en espèces), complétée si besoin --------------------
+-- Même contenu que la 0031, écrit pour pouvoir repasser : ce qui existe déjà est gardé tel quel.
+create table if not exists public.cash_expense_photos (
+  closing_id uuid not null references public.cash_closings (id) on delete cascade,
+  expense_id text not null check (expense_id ~ '^[A-Za-z0-9-]{6,40}$'),
+  mime       text not null check (mime in ('image/jpeg', 'image/png', 'image/webp')),
+  data       text not null check (length(data) <= 820000),   -- base64
+  created_by uuid references public.profiles (id) on delete set null,
+  created_at timestamptz not null default now(),
+  primary key (closing_id, expense_id)
+);
+alter table public.cash_expense_photos enable row level security;
+revoke all on public.cash_expense_photos from anon, authenticated;
+-- Lecture et écriture par les fonctions ci-dessous seulement.
+
+-- Les dépenses, chacune avec « receipt » : sa facture est-elle jointe ?
+create or replace function public._expenses_with_receipts(p_closing uuid, p_expenses jsonb) returns jsonb
+language sql stable security definer set search_path = '' as $$
+  select coalesce(jsonb_agg(e || jsonb_build_object('receipt', exists (
+      select 1 from public.cash_expense_photos ph where ph.closing_id = p_closing and ph.expense_id = e ->> 'id')) order by ord), '[]')
+  from jsonb_array_elements(case when jsonb_typeof(p_expenses) = 'array' then p_expenses else '[]' end) with ordinality x(e, ord)
+$$;
+
+-- Les anciennes dépenses reçoivent un identifiant, pour pouvoir y joindre une facture (seulement celles qui n'en ont pas).
+update public.cash_closings c set expenses = x.fixed
+  from (select c2.id, public._expenses_with_receipts(c2.id, (
+            select coalesce(jsonb_agg(case when coalesce(e ->> 'id', '') = '' then e || jsonb_build_object('id', substr(md5(c2.id::text || ord::text), 1, 12)) else e end
+                                      order by ord), '[]')
+            from jsonb_array_elements(c2.expenses) with ordinality y(e, ord))) as fixed
+        from public.cash_closings c2
+        where jsonb_typeof(c2.expenses) = 'array' and c2.expenses <> '[]'::jsonb) x
+  where x.id = c.id and x.fixed is distinct from c.expenses;
+
+-- Photo de la facture d'une dépense : comme la photo du Z.
+create or replace function public.set_expense_photo(p_day date, p_expense text, p_mime text, p_data text) returns void
+language plpgsql security definer set search_path = '' as $$
+declare
+  d    date := coalesce(p_day, public.service_day());
+  v_id uuid;
+  st   text;
+begin
+  perform public._member();
+  if d <> public.service_day() and not public.can('caisse') then
+    raise exception 'Seuls le gérant et les responsables de la caisse corrigent un autre jour.' using errcode = '42501';
+  end if;
+  if coalesce(p_expense, '') !~ '^[A-Za-z0-9-]{6,40}$' then
+    raise exception 'Dépense introuvable : enregistre d''abord le brouillon.' using errcode = 'P0001';
+  end if;
+  select c.id, c.status into v_id, st from public.cash_closings c where c.day = d;
+  if v_id is null then
+    insert into public.cash_closings (day, updated_by) values (d, public.my_profile_id()) returning cash_closings.id into v_id;
+  elsif st = 'closed' and not public.can('caisse') then
+    raise exception 'La caisse de ce jour est déjà clôturée.' using errcode = '42501';
+  end if;
+  if coalesce(p_data, '') = '' then
+    delete from public.cash_expense_photos where closing_id = v_id and expense_id = p_expense;
+  else
+    if p_mime not in ('image/jpeg', 'image/png', 'image/webp') or length(p_data) > 820000 or p_data !~ '^[A-Za-z0-9+/=]+$' then
+      raise exception 'Photo refusée : JPEG, PNG ou WebP de 600 ko au plus.' using errcode = 'P0001';
+    end if;
+    insert into public.cash_expense_photos (closing_id, expense_id, mime, data, created_by)
+      values (v_id, p_expense, p_mime, p_data, public.my_profile_id())
+      on conflict (closing_id, expense_id) do update set mime = excluded.mime, data = excluded.data, created_by = excluded.created_by, created_at = now();
+  end if;
+  update public.cash_closings set expenses = public._expenses_with_receipts(v_id, expenses) where id = v_id;
+end $$;
+
+create or replace function public.expense_photo(p_day date, p_expense text) returns jsonb
+language plpgsql stable security definer set search_path = '' as $$
+declare r record;
+begin
+  if not (public.can('caisse') or public.is_accountant() or (public.my_profile_id() is not null and p_day = public.service_day())) then
+    raise exception 'Accès refusé.' using errcode = '42501';
+  end if;
+  select ph.mime, ph.data into r from public.cash_expense_photos ph join public.cash_closings c on c.id = ph.closing_id
+    where c.day = p_day and ph.expense_id = p_expense;
+  if not found then return null; end if;
+  return jsonb_build_object('mime', r.mime, 'data', r.data);
+end $$;
+
+revoke all on function public._expenses_with_receipts(uuid, jsonb), public.set_expense_photo(date, text, text, text),
+  public.expense_photo(date, text) from public, anon, authenticated;
+grant execute on function public.set_expense_photo(date, text, text, text), public.expense_photo(date, text) to anon, authenticated;
+
 -- ---------- Ce que Zelty et Yavin ajoutent à la fermeture ------------------------------------
 alter table public.cash_closings
-  add column z_meal_card numeric(10, 2) check (z_meal_card >= 0),  -- titres-restaurant payés par carte (passent par le terminal)
-  add column tpe_total   numeric(10, 2),                           -- total du terminal Yavin (ventes, remboursements déduits)
-  add column tpe_detail  jsonb,                                    -- par réseau, nombre de paiements, remboursements
-  add column z_detail    jsonb,                                    -- moyens de paiement lus dans Zelty ; null : Z recopié à la main
-  add column auto_at     timestamptz;                              -- dernière mise à jour par Zelty ou Yavin
+  add column if not exists z_meal_card numeric(10, 2) check (z_meal_card >= 0),  -- titres-restaurant payés par carte (passent par le terminal)
+  add column if not exists tpe_total numeric(10, 2),                           -- total du terminal Yavin (ventes, remboursements déduits)
+  add column if not exists tpe_detail jsonb,                                    -- par réseau, nombre de paiements, remboursements
+  add column if not exists z_detail jsonb,                                    -- moyens de paiement lus dans Zelty ; null : Z recopié à la main
+  add column if not exists auto_at timestamptz;                              -- dernière mise à jour par Zelty ou Yavin
 
 -- ---------- Réglage unique de la caisse automatique ------------------------------------------
 -- Rien de secret ici : les clés restent dans le coffre.
-create table public.cash_auto (
+create table if not exists public.cash_auto (
   id              boolean primary key default true check (id),
   function_url    text not null default '',
   usual_float     numeric(10, 2) check (usual_float >= 0),          -- fond de caisse laissé chaque soir
@@ -56,12 +142,12 @@ create table public.cash_auto (
   yavin_error     text not null default '',
   updated_at      timestamptz not null default now()
 );
-insert into public.cash_auto default values;
+insert into public.cash_auto default values on conflict (id) do nothing;
 alter table public.cash_auto enable row level security;
 revoke all on public.cash_auto from anon, authenticated;
 
 -- Une lecture par jour de service : demandée, en cours, faite ou en erreur, avec ce qui a été lu (en euros).
-create table public.cash_sync (
+create table if not exists public.cash_sync (
   day          date primary key,
   status       text not null default 'queued' check (status in ('queued', 'running', 'done', 'error')),
   requested_at timestamptz not null default now(),
@@ -79,7 +165,7 @@ revoke all on public.cash_sync from anon, authenticated;
 
 -- ---------- Petites fonctions ----------------------------------------------------------------
 -- La caisse automatique est-elle prête ? (adresse de la fonction et au moins une clé au coffre)
-create function public._cash_configured() returns boolean
+create or replace function public._cash_configured() returns boolean
 language plpgsql stable security definer set search_path = '' as $$
 begin
   return exists (select 1 from public.cash_auto where function_url <> '')
@@ -89,7 +175,7 @@ exception when others then
 end $$;
 
 -- Appelle la fonction de lecture. Ne lève jamais d'erreur.
-create function public._cash_kick() returns boolean
+create or replace function public._cash_kick() returns boolean
 language plpgsql security definer set search_path = '' as $$
 declare v_url text;
 begin
@@ -104,7 +190,7 @@ end $$;
 -- Les paiements lus dans Zelty, rangés par sorte : le réglage du gérant d'abord, sinon ce que le nom laisse deviner.
 -- cash : espèces · card : carte bancaire · meal_card : titre-restaurant par carte (terminal) ·
 -- meal_paper : titre-restaurant papier · cheque : chèque · other : le reste (chèques-vacances, avoirs…).
-create function public._cash_kinds(p_zelty jsonb, p_kinds jsonb) returns jsonb
+create or replace function public._cash_kinds(p_zelty jsonb, p_kinds jsonb) returns jsonb
 language sql immutable set search_path = '' as $$
   select jsonb_build_object(
     'cash',       coalesce(sum(x.amt) filter (where x.kind = 'cash'), 0),
@@ -123,7 +209,7 @@ $$;
 
 -- Recopie dans la fermeture du jour ce qui a été lu (s'il y a une fermeture). Ne touche ni au comptage
 -- des espèces, ni aux fonds de caisse, ni aux dépenses, ni à la note.
-create function public._cash_apply(d date) returns void
+create or replace function public._cash_apply(d date) returns void
 language plpgsql security definer set search_path = '' as $$
 declare
   s public.cash_sync;
@@ -232,7 +318,7 @@ end $$;
 -- ---------- Demander une lecture (l'écran de fermeture, « Actualiser ») -------------------------
 -- Toute l'équipe (code PIN compris) pour le jour en cours ; le gérant et l'accès « Caisse » pour un autre jour.
 -- Une lecture en cours depuis moins de 2 minutes, ou faite il y a moins d'une minute, n'est pas relancée.
-create function public.cash_sync_request(p_day date, p_force boolean default false) returns jsonb
+create or replace function public.cash_sync_request(p_day date, p_force boolean default false) returns jsonb
 language plpgsql security definer set search_path = '' as $$
 declare
   me uuid := public._member();
@@ -262,7 +348,7 @@ end $$;
 -- ---------- Côté fonction Edge (clé de service seulement) -------------------------------------
 -- Prend les jours à lire (une lecture réclamée sans réponse depuis 3 minutes est reprise, 5 essais au plus),
 -- avec les clés du coffre et la fenêtre du jour de service (heure de Paris, 5 h – 5 h, pas plus tard que maintenant).
-create function public.cash_sync_batch(p_limit int default 3) returns jsonb
+create or replace function public.cash_sync_batch(p_limit int default 3) returns jsonb
 language plpgsql security definer set search_path = '' as $$
 declare
   v  jsonb;
@@ -301,7 +387,7 @@ end $$;
 
 -- Ce que la fonction a lu. Une source en erreur garde sa dernière lecture réussie.
 -- p = {results: [{day, zelty: {ok, …, diag}, yavin: {ok, …, diag}}], methods: [{id, name, guess}], terminals: ["…"]}
-create function public.cash_sync_done(p jsonb) returns void
+create or replace function public.cash_sync_done(p jsonb) returns void
 language plpgsql security definer set search_path = '' as $$
 declare
   r   jsonb;
@@ -356,7 +442,7 @@ end $$;
 
 -- ---------- Toutes les heures : les trois jours précédents ------------------------------------
 -- Relit un jour jamais lu, lu avant sa fin (5 h, plus 10 minutes), en erreur depuis 3 heures ou bloqué.
-create function public.cash_sync_auto() returns int
+create or replace function public.cash_sync_auto() returns int
 language plpgsql security definer set search_path = '' as $$
 declare v_n int := 0;
 begin
@@ -412,7 +498,7 @@ end $$;
 
 -- ---------- Réglage (Administration) ------------------------------------------------------------
 -- Le gérant enregistre l'adresse de la fonction (l'appli la connaît : adresse du projet + /functions/v1/caisse).
-create function public.cash_auto_setup(p_function_url text) returns void
+create or replace function public.cash_auto_setup(p_function_url text) returns void
 language plpgsql security definer set search_path = '' as $$
 begin
   if not public.is_gerant() then raise exception 'Réservé au gérant.' using errcode = '42501'; end if;
@@ -423,7 +509,7 @@ begin
 end $$;
 
 -- État du réglage, et la lecture d'un jour (avec la forme des réponses) pour le bouton « Tester ».
-create function public.cash_auto_status(p_day date default null) returns jsonb
+create or replace function public.cash_auto_status(p_day date default null) returns jsonb
 language plpgsql stable security definer set search_path = '' as $$
 declare
   a   public.cash_auto;
@@ -470,7 +556,7 @@ end $$;
 
 -- Fond habituel, pourboires, terminaux et sorte de chaque moyen de paiement. Les fermetures des 60 derniers jours
 -- sont recalculées avec le nouveau réglage.
-create function public.cash_auto_save(p jsonb) returns jsonb
+create or replace function public.cash_auto_save(p jsonb) returns jsonb
 language plpgsql security definer set search_path = '' as $$
 declare
   v_kinds jsonb;
@@ -632,7 +718,7 @@ end $$;
 -- ---------- Chaque jour terminé, pour l'onglet « Ventes du jour » du tableau de bord -----------------
 -- Appelé par le script Google avec la clé des mercuriales. Une fermeture clôturée ou lue dans Zelty d'abord,
 -- sinon la lecture Zelty du jour (une journée sans fermeture garde ses ventes). Les 120 derniers jours.
-create function public.closings_daily(p_key text) returns jsonb
+create or replace function public.closings_daily(p_key text) returns jsonb
 language plpgsql security definer set search_path = '' as $$
 declare
   s public.merc_sync;
