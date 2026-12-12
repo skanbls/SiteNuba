@@ -1500,15 +1500,15 @@ async function main() {
   await ines.fill('#prod-ready', '4');
   await ines.fill('#prod-note', 'pour le soir');
   await ines.getByRole('button', { name: 'Ajouter', exact: true }).click();
-  await ines.locator('[data-dish="Velouté test"]').getByText('16 portions').waitFor();             // 20 voulues, 4 prêtes
-  await ines.locator('[data-prep="Sauce test (maison)"]').getByText('320 g').waitFor();            // 40 g pour 2 portions, 16 portions
+  await ines.locator('[data-dish="Velouté test"]').getByText('16 portions', { exact: true }).waitFor();             // 20 voulues, 4 prêtes
+  await ines.locator('[data-prep="Sauce test (maison)"]').getByText('320 g', { exact: true }).waitFor();            // 40 g pour 2 portions, 16 portions
   // Un reste de sauce de la veille : seulement « déjà prêt ».
   await ines.selectOption('#prod-pick', { label: 'Sauce test (maison)' });
   await ines.fill('#prod-ready', '0,12');
   await ines.getByRole('button', { name: 'Ajouter', exact: true }).click();
-  await ines.locator('[data-prep="Sauce test (maison)"]').getByText('200 g').waitFor();            // 320 g − 120 g prêts
-  await ines.locator('[data-raw="Yaourt test"]').getByText('175 g').waitFor();                     // 1 050 g pour 1,2 kg, 200 g à faire
-  await ines.locator('[data-raw="Légume test"]').getByText('2,88 kg').waitFor();                   // 360 g pour 2 portions, 16 portions
+  await ines.locator('[data-prep="Sauce test (maison)"]').getByText('200 g', { exact: true }).waitFor();            // 320 g − 120 g prêts
+  await ines.locator('[data-raw="Yaourt test"]').getByText('175 g', { exact: true }).waitFor();                     // 1 050 g pour 1,2 kg, 200 g à faire
+  await ines.locator('[data-raw="Légume test"]').getByText('2,88 kg', { exact: true }).waitFor();                   // 360 g pour 2 portions, 16 portions
   await ines.getByTestId('prod-manques').getByText(/Crème test/).waitFor();
   await ines.locator('[data-need="Velouté test"]').getByText('pour le soir').waitFor();
   assert.equal(await ines.getByText('Coût matière estimé').count(), 0, "sans l'accès fiches techniques, pas de coûts");
@@ -1546,8 +1546,8 @@ async function main() {
   await ines.fill('#prod-copy-from', psqlProd('select public.service_day()'));
   await ines.getByRole('dialog').getByRole('button', { name: 'Reprendre', exact: true }).click();
   await see(ines, '1 fiche reprise');
-  await ines.locator('[data-dish="Velouté test"]').getByText('20 portions').waitFor();
-  await ines.locator('[data-prep="Sauce test (maison)"]').getByText('400 g').waitFor();
+  await ines.locator('[data-dish="Velouté test"]').getByText('20 portions', { exact: true }).waitFor();
+  await ines.locator('[data-prep="Sauce test (maison)"]').getByText('400 g', { exact: true }).waitFor();
   assert.equal(await ines.locator('input[aria-label="Velouté test fait"]:checked').count(), 0, 'rien de coché le lendemain');
   step("production du jour : la cheffe écrit les besoins de la cuisine Nuba, l'appli calcule préparations et ingrédients, l'équipe coche, iPad compris");
 
