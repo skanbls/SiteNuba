@@ -190,9 +190,13 @@ const PARTS: Part[] = [
   {
     id: 'production',
     icon: 'pot',
-    title: 'Production (Saveurs Nomades, Comptoir Méditerranéen)',
+    title: 'Production (cuisine Nuba, Mijote)',
     body: (
       <ol>
+        <li><b>Cuisine Nuba</b> : la production du jour. La cheffe écrit les fiches de la carte et les quantités voulues (portions, ou kilos d'une préparation maison), avec ce qui est <b>déjà prêt</b> (un reste de la veille). L'appli calcule les préparations maison à faire et les ingrédients à sortir, pertes comprises, d'après la mercuriale Nuba.</li>
+        <li>Coche chaque préparation, chaque plat et chaque ingrédient sorti, au fur et à mesure : la case est cochée pour toute l'équipe, sur l'iPad comme sur les téléphones. Change de jour avec <B>Demain</B> ou la date.</li>
+        <li>Pour la cheffe : <B>Reprendre un autre jour</B> recopie la liste d'un jour (par défaut, le même jour la semaine d'avant) ; tu ajustes ensuite les quantités. Il faut l'accès « Production du jour », donné par le gérant, et ton compte (pas le code PIN de l'iPad).</li>
+        <li><b>Mijote</b> (Saveurs Nomades, Comptoir Méditerranéen), avec le bouton <B>Mijote</B> en haut :</li>
         <li><b>Commandes</b> : touche une commande pour voir les quantités à peser, fiche par fiche. <B>Fiche process : étapes et dressage</B> donne les étapes de production, la photo du dressage à viser et les règles d'hygiène, prêtes à imprimer pour le poste.</li>
         <li><b>Liste de courses</b> : tout ce qu'il faut acheter pour une livraison, par famille (fruits et légumes, crèmerie…) ou par fournisseur, pertes comprises. Coche chaque article mis dans le panier : la case est cochée pour toute l'équipe.</li>
         <li><b>Fiches</b> : chaque recette, à mettre à l'échelle du nombre de portions.</li>
@@ -288,7 +292,7 @@ const PARTS: Part[] = [
     body: (
       <ul>
         <li><b>Équipe</b> : ajouter une personne, son rôle, son code PIN, le lien de son dossier Drive ; <B>QR code d'installation</B> pour l'équipe.</li>
-        <li><b>Administration</b> : accès des responsables, e-mails, bornes, mercuriales (Nuba, Saveurs Nomades, Comptoir), en-tête des bons de livraison, liens publics.</li>
+        <li><b>Administration</b> : accès des responsables, e-mails, bornes, mercuriales (Nuba, Saveurs Nomades, Comptoir), en-tête des bons de livraison, liens publics. Pour que la cheffe écrive la production du jour : rôle « responsable » dans Équipe, puis l'accès <B>Production du jour</B>.</li>
         <li><b>Tableau de bord</b> (gérants seulement) : solde, alertes, trésorerie sur 13 semaines, prévisionnel sur 12 mois et échéances, repris du fichier « Tableau de bord financier ». Les chiffres se modifient dans Google Sheets.</li>
         <li><b>Fiches techniques</b>, avec l'accès « fiches techniques » : coût matière, marge, coefficient et prix conseillé de chaque fiche, en rouge au-dessus de l'objectif.</li>
         <li><b>Accès comptable</b>, dans Administration : ajoute l'adresse e-mail de la comptable. Elle crée son compte avec cette adresse. Son espace : le récap du mois (heures et absences par motif, à télécharger pour la paie), les documents de l'équipe (elle y dépose les bulletins de paie de chacun : <B>Déposer les bulletins de paie</B>), et la caisse (fermetures de chaque soir avec la photo du Z, export du mois, lien Zelty). Dans Documents, elle a aussi la copie du dossier des salariés du Drive, à télécharger fichier par fichier. Elle reçoit un e-mail à chaque document envoyé.</li>

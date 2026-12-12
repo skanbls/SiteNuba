@@ -460,3 +460,14 @@ fieldset.split .btn { justify-self: start; }
   .steps { font-size: 12px; gap: 4px; }
   .process-phase, .process-figure { break-inside: avoid; }
 }
+
+/* Production du jour (cuisine Nuba) */
+.prod-day { font: 700 20px/1.2 var(--display); }
+.prod-add { display: flex; flex-direction: column; gap: 8px; }
+.prod-add-n { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.prod-inputs { flex-wrap: wrap; justify-content: flex-end; }
+.prod-mini { display: flex; flex-direction: column; gap: 2px; font-size: 11px; color: var(--ink-2); }
+.prod-mini .in { width: 76px; }
+@media print {
+  .prod-add, .prod-add + .note, .prod-inputs .btn { display: none; }
+}

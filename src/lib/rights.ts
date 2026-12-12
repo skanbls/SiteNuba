@@ -15,6 +15,7 @@ export const AREAS = [
   ['reservations', 'Réservations', 'Horaires, créneaux et règles de la réservation en ligne'],
   ['evenements', 'Événements et clients', 'Créer, chiffrer et confirmer les événements'],
   ['caisse', 'Caisse', 'Fermetures de caisse : corriger tous les jours, historique et export'],
+  ['production', 'Production du jour', 'Écrire les besoins de production de la cuisine Nuba, jour par jour'],
 ] as const;
 
 export type Area = (typeof AREAS)[number][0];

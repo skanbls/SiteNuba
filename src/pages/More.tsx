@@ -12,7 +12,7 @@ const HINT: Record<string, string> = {
   '/commandes': 'Commandes aux fournisseurs et réception des livraisons',
   '/fiches': 'La carte : recettes, quantités, allergènes',
   '/tableau-de-bord': 'Trésorerie, alertes, échéances (gérants)',
-  '/production': 'Commandes Saveurs Nomades et Comptoir, quantités, liste de courses',
+  '/production': 'Production du jour de la cuisine Nuba, commandes Mijote, liste de courses',
   '/maintenance': 'Pannes à signaler, contrôles et échéances',
   '/procedures': 'Consignes et formation de l\'équipe',
   '/numeros': 'Urgences, dépannage, fournisseurs : à appeler en un geste',

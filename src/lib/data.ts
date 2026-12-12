@@ -550,3 +550,35 @@ export function useRefresh() {
   const qc = useQueryClient();
   return (...keys: string[]) => Promise.all(keys.map((k) => qc.invalidateQueries({ queryKey: [k] })));
 }
+
+/** Production du jour de la cuisine Nuba (migration 0036) : les besoins écrits par la cheffe. */
+export interface ProdNeed { day: string; kind: 'plat' | 'boisson' | 'preparation'; name: string; qty: number; ready: number; note: string; position: number; updated_at: string }
+export function useProdNeeds(day: string) {
+  return useQuery({
+    queryKey: ['prod', 'needs', day],
+    enabled: !!day,
+    refetchInterval: 20000,
+    queryFn: async () => must<ProdNeed[]>(await supabase.from('prod_needs').select('day, kind, name, qty, ready, note, position, updated_at').eq('day', day).order('position')),
+  });
+}
+/** Les prochains jours qui ont des besoins écrits. */
+export function useProdDays(from: string) {
+  return useQuery({
+    queryKey: ['prod', 'days', from],
+    refetchInterval: 60000,
+    queryFn: async () => {
+      const r = await supabase.from('prod_needs').select('day').gte('day', from).order('day').limit(500);
+      if (r.error) return [] as string[];
+      return Array.from(new Set((r.data as { day: string }[]).map((x) => x.day)));
+    },
+  });
+}
+/** Ce qui est coché pour un jour (préparations, plats, ingrédients sortis). */
+export function useProdChecks(day: string) {
+  return useQuery({
+    queryKey: ['prod', 'checks', day],
+    enabled: !!day,
+    refetchInterval: 20000,
+    queryFn: async () => must<{ item: string; checked_by: string | null }[]>(await supabase.from('prod_checks').select('item, checked_by').eq('day', day)),
+  });
+}

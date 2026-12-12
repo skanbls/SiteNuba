@@ -187,27 +187,39 @@ export function verdict(carte: Carte, i: MenuItem, excluded: string[]): { v: Ver
   return { v: 'ok', found };
 }
 
-/* ---------- Quantités pour un service ou un événement ---------- */
-export interface Want { kind: MenuKind; name: string; qty: number }
-export interface PrepNeed { item: MenuItem; qty: number; unit: string }
+/* ---------- Quantités pour un service, un événement ou la production du jour ---------- */
+/** Une fiche voulue : portions (plat, boisson) ou unité du rendement (préparation). `ready` : déjà prêt, même unité. */
+export interface Want { kind: MenuKind; name: string; qty: number; ready?: number }
+/** Une préparation maison : ce qu'il en faut (`qty`), ce qui est déjà prêt et ce qu'il reste à faire, dans l'unité de `unit`. */
+export interface PrepNeed { item: MenuItem; qty: number; unit: string; ready: number; make: number }
+/** Un plat ou une boisson voulus : portions voulues, déjà prêtes, à faire. */
+export interface DishNeed { item: MenuItem; qty: number; ready: number; make: number }
 export interface RawNeed { ingredient: string; supplier: string; unit: string; prefer: string; gross: number; net: number; cost: number | null }
-export interface Plan { preps: PrepNeed[]; raw: RawNeed[]; issues: string[]; cost: number; costMissing: number }
+export interface Plan { dishes: DishNeed[]; preps: PrepNeed[]; raw: RawNeed[]; issues: string[]; cost: number; costMissing: number }
 
 /**
  * Ce qu'il faut pour les fiches choisies : les préparations maison à faire, puis les ingrédients
  * à sortir ou à commander (pertes comprises), préparations décomposées.
+ * Ce qui est déjà prêt (`ready`) est retiré avant de décomposer : 3 kg de sauce voulus, 1 kg prêt,
+ * on compte les ingrédients de 2 kg. Une préparation est décomposée une fois qu'on sait tout ce qu'en
+ * demandent les fiches qui l'utilisent.
  * `lineCosts` (accès fiches) : coût de chaque ligne de fiche, pour estimer le coût matière.
  */
 export function plan(carte: Carte, wants: Want[], lineCosts?: Map<string, number | null>): Plan {
   const preps = new Map<string, PrepNeed>();
+  const toSplit = new Map<string, number>();                       // à décomposer, unité de base du rendement
+  const ready = new Map<string, { qty: number; unit: string }>();
+  const dishes = new Map<string, DishNeed>();
   const raw = new Map<string, RawNeed>();
   const issues = new Set<string>();
+  const split = new Set<string>();                                 // préparations déjà décomposées
   let cost = 0;
   let costMissing = 0;
 
+  const yieldOf = (p: MenuItem) => (p.yield_qty ? toBase(p.yield_qty, p.yield_unit) : null);
   const addPrep = (p: MenuItem, qty: number, unit: string) => {
     const cur = preps.get(norm(p.name));
-    if (!cur) preps.set(norm(p.name), { item: p, qty, unit });
+    if (!cur) preps.set(norm(p.name), { item: p, qty, unit, ready: 0, make: qty });
     else if (cur.unit === unit) cur.qty += qty;
     else issues.add(`Unités à vérifier pour « ${p.name} » : ${cur.unit} et ${unit}`);
   };
@@ -222,11 +234,8 @@ export function plan(carte: Carte, wants: Want[], lineCosts?: Map<string, number
     return c * factor;
   };
 
-  const add = (item: MenuItem, factor: number, depth: number) => {
-    if (depth > 5) {
-      issues.add(`Préparations imbriquées trop loin : « ${item.name} »`);
-      return;
-    }
+  /** Les lignes d'une fiche, multipliées : ingrédients additionnés, préparations mises de côté. */
+  const expand = (item: MenuItem, factor: number) => {
     const lines = carte.linesOf(item);
     if (lines.length === 0) issues.add(`Fiche sans ingrédient : « ${item.name} »`);
     for (const l of lines) {
@@ -239,14 +248,17 @@ export function plan(carte: Carte, wants: Want[], lineCosts?: Map<string, number
       const p = carte.prepOf(l);
       if (p) {
         addPrep(p, qty.qty, qty.unit);
-        const y = p.yield_qty ? toBase(p.yield_qty, p.yield_unit) : null;
+        const y = yieldOf(p);
         if (!y) {
           issues.add(`Rendement à saisir : « ${p.name} »`);
           lineCost(l, factor);
         } else if (y.unit !== qty.unit) {
           issues.add(`Unités à vérifier : « ${p.name} » est en ${l.unit} dans « ${item.name} », son rendement en ${p.yield_unit}`);
           lineCost(l, factor);
-        } else add(p, qty.qty / y.qty, depth + 1);
+        } else if (split.has(norm(p.name))) {
+          issues.add(`Préparations imbriquées trop loin : « ${p.name} »`);
+          lineCost(l, factor);
+        } else toSplit.set(norm(p.name), (toSplit.get(norm(p.name)) ?? 0) + qty.qty);
         continue;
       }
       const net = toBase((l.quantity ?? g) * factor, l.unit);
@@ -264,26 +276,72 @@ export function plan(carte: Carte, wants: Want[], lineCosts?: Map<string, number
     }
   };
 
+  // 1. Les fiches voulues : plats et boissons décomposés tout de suite, préparations mises de côté.
   for (const w of wants) {
     const i = carte.get(w.kind, w.name);
     if (!i) {
-      issues.add(`Fiche introuvable : « ${w.name} »`);
+      if (w.qty > 0) issues.add(`Fiche introuvable : « ${w.name} »`);
+      continue;
+    }
+    const r = Math.max(0, w.ready ?? 0);
+    if (i.kind === 'preparation') {
+      const unit = i.yield_unit || i.recipe_unit;
+      if (r > 0) {
+        const b = toBase(r, unit);
+        const cur = ready.get(norm(i.name));
+        ready.set(norm(i.name), cur && cur.unit === b.unit ? { qty: cur.qty + b.qty, unit: b.unit } : b);
+      }
+      if (!(w.qty > 0)) continue;
+      const q = toBase(w.qty, unit);
+      addPrep(i, q.qty, q.unit);
+      if (!yieldOf(i)) issues.add(`Rendement à saisir : « ${i.name} »`);
+      else toSplit.set(norm(i.name), (toSplit.get(norm(i.name)) ?? 0) + toBase(w.qty, i.yield_unit).qty);
       continue;
     }
     if (!(w.qty > 0)) continue;
-    const f = scaleFactor(i, w.qty);
-    if (i.kind === 'preparation') {
-      const q = toBase(w.qty, i.yield_unit || i.recipe_unit);
-      addPrep(i, q.qty, q.unit);
+    const k = itemKey(i.kind, i.name);
+    const d = dishes.get(k) ?? { item: i, qty: 0, ready: 0, make: 0 };
+    d.qty += w.qty;
+    d.ready += r;
+    d.make = Math.max(0, d.qty - d.ready);
+    dishes.set(k, d);
+    const make = Math.max(0, w.qty - r);
+    if (make > 0) expand(i, make / (i.portions || 1));
+  }
+
+  // 2. Les préparations, chacune après toutes celles qui l'utilisent : on sait alors ce qu'il en faut.
+  const order: MenuItem[] = [];
+  const seen = new Set<MenuItem>();
+  const visit = (p: MenuItem) => {
+    if (seen.has(p)) return;
+    seen.add(p);
+    for (const l of carte.linesOf(p)) {
+      const c = carte.prepOf(l);
+      if (c) visit(c);
     }
-    if (f == null) {
-      issues.add(`Rendement à saisir : « ${i.name} »`);
-      continue;
-    }
-    add(i, f, 0);
+    order.push(p);
+  };
+  for (const p of carte.of('preparation')) visit(p);
+  for (const p of order.reverse()) {
+    const k = norm(p.name);
+    split.add(k);
+    const want = toSplit.get(k) ?? 0;
+    const y = yieldOf(p);
+    if (!(want > 0) || !y) continue;
+    const r = ready.get(k);
+    const make = Math.max(0, want - (r && r.unit === y.unit ? r.qty : 0));
+    if (make > 0) expand(p, make / y.qty);
+  }
+
+  // 3. Déjà prêt et reste à faire, pour chaque préparation.
+  for (const [k, x] of preps) {
+    const r = ready.get(k);
+    x.ready = r && r.unit === x.unit ? r.qty : 0;
+    x.make = Math.max(0, x.qty - x.ready);
   }
 
   return {
+    dishes: [...dishes.values()],
     preps: [...preps.values()].sort((a, b) => a.item.position - b.item.position),
     raw: [...raw.values()].sort((a, b) => (a.supplier || '~').localeCompare(b.supplier || '~', 'fr') || a.ingredient.localeCompare(b.ingredient, 'fr')),
     issues: [...issues],

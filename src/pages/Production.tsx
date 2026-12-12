@@ -1,5 +1,5 @@
 import { useQueryClient } from '@tanstack/react-query';
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useMemo, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { Icon } from '../components/Icon';
 import { Chips, Field, Layout, Loading, Section, Sheet, useToast } from '../components/ui';
@@ -10,21 +10,57 @@ import {
 } from '../lib/production';
 import { useCan } from '../lib/rights';
 import { ProcessImport } from './Process';
+import ProductionNuba from './ProductionNuba';
 import { useSession } from '../lib/session';
 import { frError, supabase } from '../lib/supabase';
 import { ago, dayKey, fmtDayLong, fromDayKey } from '../lib/time';
 
 type Tab = 'commandes' | 'courses' | 'fiches';
+type Kitchen = 'nuba' | 'mijote';
+const KITCHEN = 'nuba-production';
+/** Dernier choix de cet appareil (l'iPad de la cuisine reste sur la Nuba). */
+function loadKitchen(): Kitchen {
+  try {
+    return localStorage.getItem(KITCHEN) === 'mijote' ? 'mijote' : 'nuba';
+  } catch {
+    return 'nuba';
+  }
+}
 type BrandFilter = 'tout' | Brand;
 const SHORT: Record<Brand, string> = { saveurs_nomades: 'Saveurs Nomades', comptoir: 'Comptoir' };
 const longDay = (d: string) => { const s = fmtDayLong(fromDayKey(d)); return s.charAt(0).toUpperCase() + s.slice(1); };
 
 /**
- * Production : les commandes clients des mercuriales Saveurs Nomades et Comptoir Méditerranéen,
+ * Production : la production du jour de la cuisine Nuba (besoins écrits par la cheffe, mercuriale Nuba),
+ * et les commandes clients Mijote des mercuriales Saveurs Nomades et Comptoir Méditerranéen,
  * avec, pour chacune, les quantités à produire et la liste de courses du jour de livraison.
- * Tout vient des feuilles Google : on les modifie là-bas, l'appli suit toute seule.
  */
 export default function Production() {
+  const [kitchen, setKitchenState] = useState<Kitchen>(loadKitchen);
+  const setKitchen = useCallback((k: Kitchen) => {
+    setKitchenState(k);
+    try {
+      localStorage.setItem(KITCHEN, k);
+    } catch {
+      /* mémoire de l'appareil indisponible : le choix reste le temps de la visite */
+    }
+  }, []);
+  const { profile } = useSession();
+  const sources = useMercSources();
+  const chips = <Chips value={kitchen} options={[['nuba', 'Cuisine Nuba'], ['mijote', 'Mijote']]} onChange={setKitchen} label="Production" />;
+  if (kitchen === 'nuba') {
+    return (
+      <Layout title="Production">
+        {chips}
+        {sources.isLoading ? <Loading /> : <ProductionNuba source={sources.data?.find((s) => s.brand === 'nuba')} boss={profile?.role === 'gerant'} />}
+      </Layout>
+    );
+  }
+  return <Mijote chips={chips} />;
+}
+
+/** Les commandes Mijote : tout vient des feuilles Google ; on les modifie là-bas, l'appli suit toute seule. */
+function Mijote({ chips }: { chips: ReactNode }) {
   const can = useCan();
   const money = can('fiches');
   const { profile } = useSession();
@@ -58,6 +94,7 @@ export default function Production() {
 
   return (
     <Layout title="Production">
+      {chips}
       <Chips value={tab} options={[['commandes', 'Commandes'], ['courses', 'Liste de courses'], ['fiches', 'Fiches']]} onChange={setTab} label="Rubrique" />
       <Chips value={brand} options={[['tout', 'Les deux'], ['saveurs_nomades', 'Saveurs Nomades'], ['comptoir', 'Comptoir']]} onChange={setBrand} label="Mercuriale" />
       {loading ? <Loading /> : error ? <div className="list"><p className="empty err">{frError(error)}</p></div> : !synced ? (

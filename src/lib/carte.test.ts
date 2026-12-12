@@ -109,6 +109,56 @@ describe('carte Nuba', () => {
     expect(p.cost).toBe(0);
   });
 
+  it('retire ce qui est déjà prêt avant de compter les ingrédients', () => {
+    const p = plan(carte, [
+      { kind: 'plat', name: 'Burger test', qty: 20, ready: 4 },
+      { kind: 'preparation', name: 'Sauce test (maison)', qty: 0, ready: 0.3 },
+    ]);
+    expect(p.dishes.map((d) => [d.item.name, d.qty, d.ready, d.make])).toEqual([['Burger test', 20, 4, 16]]);
+    expect(p.preps.map((x) => [x.item.name, x.qty, x.unit, x.ready, x.make])).toEqual([
+      ['Sauce test (maison)', 480, 'g', 300, 180], ['Frites test (maison)', 16, 'pièce', 0, 16]]);
+    const raw = Object.fromEntries(p.raw.map((r) => [r.ingredient, r.gross]));
+    expect(raw['Steak test']).toBeCloseTo(2640);                 // 165 g × 16
+    expect(raw["Jaune d'œuf"]).toBeCloseTo(18);                  // 100 g par kg, 180 g de sauce à faire
+    expect(raw['Pommes de terre']).toBeCloseTo(4000);
+    // Assez de sauce prête : rien à faire, rien à sortir pour elle.
+    const q = plan(carte, [{ kind: 'preparation', name: 'Sauce test (maison)', qty: 1, ready: 1.5 }]);
+    expect(q.preps.map((x) => [x.qty, x.ready, x.make])).toEqual([[1000, 1500, 0]]);
+    expect(q.raw).toEqual([]);
+    // Tout est prêt : rien à décomposer.
+    expect(plan(carte, [{ kind: 'plat', name: 'Burger test', qty: 10, ready: 12 }]).raw).toEqual([]);
+  });
+
+  it('décompose une préparation après toutes celles qui l\'utilisent', () => {
+    const items = [
+      ...ITEMS,
+      item({ kind: 'preparation', name: 'Base test (maison)', position: 7, yield_qty: 1, yield_unit: 'kg', recipe_unit: 'g' }),
+      item({ kind: 'plat', name: 'Plat imbriqué', position: 8 }),
+      item({ kind: 'preparation', name: 'Boucle A (maison)', position: 9, yield_qty: 1, yield_unit: 'kg' }),
+      item({ kind: 'preparation', name: 'Boucle B (maison)', position: 10, yield_qty: 1, yield_unit: 'kg' }),
+    ];
+    const lines = [
+      ...LINES,
+      line({ kind: 'preparation', recipe: 'Base test (maison)', position: 11, ingredient: 'Sauce test (maison)', quantity: 200 }),
+      line({ kind: 'preparation', recipe: 'Base test (maison)', position: 12, ingredient: 'Oignon', quantity: 800 }),
+      line({ kind: 'plat', recipe: 'Plat imbriqué', position: 13, ingredient: 'Base test (maison)', quantity: 100 }),
+      line({ kind: 'plat', recipe: 'Plat imbriqué', position: 14, ingredient: 'Sauce test (maison)', quantity: 50 }),
+      line({ kind: 'preparation', recipe: 'Boucle A (maison)', position: 15, ingredient: 'Boucle B (maison)', quantity: 500 }),
+      line({ kind: 'preparation', recipe: 'Boucle B (maison)', position: 16, ingredient: 'Boucle A (maison)', quantity: 500 }),
+    ];
+    const c = new Carte(items, lines);
+    // 10 portions : 1 kg de base (dont 200 g de sauce) et 500 g de sauce ; 200 g de sauce déjà prêts.
+    const p = plan(c, [{ kind: 'plat', name: 'Plat imbriqué', qty: 10 }, { kind: 'preparation', name: 'Sauce test (maison)', qty: 0, ready: 0.2 }]);
+    expect(p.preps.map((x) => [x.item.name, x.qty, x.make])).toEqual([['Sauce test (maison)', 700, 500], ['Base test (maison)', 1000, 1000]]);
+    const raw = Object.fromEntries(p.raw.map((r) => [r.ingredient, r.gross]));
+    expect(raw.Oignon).toBeCloseTo(800);
+    expect(raw["Jaune d'œuf"]).toBeCloseTo(50);                  // 500 g de sauce à faire
+    expect(p.issues).toEqual([]);
+    // Deux préparations qui s'utilisent l'une l'autre : signalé, sans tourner en rond.
+    const b = plan(c, [{ kind: 'preparation', name: 'Boucle A (maison)', qty: 1 }]);
+    expect(b.issues).toEqual(['Préparations imbriquées trop loin : « Boucle A (maison) »']);
+  });
+
   it('une préparation demandée seule compte aussi dans les préparations à faire', () => {
     const p = plan(carte, [{ kind: 'preparation', name: 'Sauce test (maison)', qty: 2 }]);
     expect(p.preps.map((x) => [x.item.name, x.qty, x.unit])).toEqual([['Sauce test (maison)', 2000, 'g']]);

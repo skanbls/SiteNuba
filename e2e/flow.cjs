@@ -1275,6 +1275,8 @@ async function main() {
   step("la programmation du site arrive toute seule dans Événements : soirées, affiche, exposition, rendez-vous de la semaine");
 
   await theo.goto(APP + '#/production');
+  // La page s'ouvre sur la cuisine Nuba ; l'appareil retient ensuite le choix de Mijote.
+  await theo.getByRole('group', { name: 'Production' }).getByRole('button', { name: 'Mijote' }).click();
   await theo.locator('[data-order="Purée de patate douce + Poulet Moutarde Miel (Mariné)"]').click();
   await theo.getByRole('dialog').locator('[data-need="Patate douce"]').getByText('17,00 kg').waitFor();   // 200 g × 0,85 × 100
   await theo.getByRole('dialog').getByText('à acheter, pertes comprises : 21,25 kg').waitFor();
@@ -1305,6 +1307,7 @@ async function main() {
   ] }));
   await boss.goto(APP + '#/production');
   await boss.reload();
+  await boss.getByRole('group', { name: 'Production' }).getByRole('button', { name: 'Mijote' }).click();
   await boss.getByRole('button', { name: 'Fiches', exact: true }).click();
   await boss.getByRole('button', { name: 'Importer des fiches process' }).click();
   await boss.setInputFiles('#process-import', procFile);
@@ -1476,6 +1479,77 @@ async function main() {
   await boss.getByRole('button', { name: 'Ajouter', exact: true }).click();
   await see(boss, 'Coût matière estimé');
   step('le gérant voit coûts, marges et objectif de chaque fiche de la carte');
+
+  const psqlProd = (sql) => execFileSync('psql', [process.env.DB_URL, '-Atc', sql]).toString().trim();
+  // 13 decies ter. Production du jour de la cuisine Nuba : la cheffe (Inès, accès « Production du jour ») écrit les besoins
+  // à partir de la mercuriale Nuba ; l'appli en tire les préparations et les ingrédients ; l'équipe coche, iPad compris.
+  await theo.goto(APP + '#/production');
+  await theo.getByRole('group', { name: 'Production' }).getByRole('button', { name: 'Cuisine Nuba' }).click();
+  await see(theo, 'Rien de prévu pour ce jour.');
+  assert.equal(await theo.locator('#prod-pick').count(), 0, "un équipier n'écrit pas les besoins");
+  await boss.goto(APP + '#/reglages');
+  await boss.locator('[data-lead="Inès Durand"]').click();
+  await boss.locator('input[data-area="production"]').check();
+  await boss.getByRole('button', { name: 'Enregistrer' }).click();
+  await see(boss, 'Accès de Inès enregistrés');
+  await boss.locator('[data-lead="Inès Durand"]').getByText(/Production du jour/).waitFor();
+  await ines.goto(APP + '#/production');
+  await ines.reload();
+  await ines.selectOption('#prod-pick', { label: 'Velouté test' });
+  await ines.fill('#prod-qty', '20');
+  await ines.fill('#prod-ready', '4');
+  await ines.fill('#prod-note', 'pour le soir');
+  await ines.getByRole('button', { name: 'Ajouter', exact: true }).click();
+  await ines.locator('[data-dish="Velouté test"]').getByText('16 portions').waitFor();             // 20 voulues, 4 prêtes
+  await ines.locator('[data-prep="Sauce test (maison)"]').getByText('320 g').waitFor();            // 40 g pour 2 portions, 16 portions
+  // Un reste de sauce de la veille : seulement « déjà prêt ».
+  await ines.selectOption('#prod-pick', { label: 'Sauce test (maison)' });
+  await ines.fill('#prod-ready', '0,12');
+  await ines.getByRole('button', { name: 'Ajouter', exact: true }).click();
+  await ines.locator('[data-prep="Sauce test (maison)"]').getByText('200 g').waitFor();            // 320 g − 120 g prêts
+  await ines.locator('[data-raw="Yaourt test"]').getByText('175 g').waitFor();                     // 1 050 g pour 1,2 kg, 200 g à faire
+  await ines.locator('[data-raw="Légume test"]').getByText('2,88 kg').waitFor();                   // 360 g pour 2 portions, 16 portions
+  await ines.getByTestId('prod-manques').getByText(/Crème test/).waitFor();
+  await ines.locator('[data-need="Velouté test"]').getByText('pour le soir').waitFor();
+  assert.equal(await ines.getByText('Coût matière estimé').count(), 0, "sans l'accès fiches techniques, pas de coûts");
+  await noOverflow(ines, 'production du jour');
+  await shot(ines, '13zda-production-du-jour');
+
+  await theo.reload();
+  await theo.locator('[data-need="Velouté test"]').getByText('20 portions').waitFor();
+  await theo.getByLabel('Sauce test (maison) fait').check();
+  await theo.getByTestId('prod-progression').getByText('1 sur 2 fait').waitFor();
+  await theo.getByLabel('Yaourt test sorti').check();
+  await boss.goto(APP + '#/production');
+  await boss.getByRole('group', { name: 'Production' }).getByRole('button', { name: 'Cuisine Nuba' }).click();
+  await boss.locator('input[aria-label="Sauce test (maison) fait"]:checked').waitFor();          // cochée par Théo, vue par le gérant
+  await see(boss, 'Coût matière estimé');
+
+  // Sur l'iPad de la cuisine, par code PIN : la liste du jour, à cocher, sans rien pouvoir réécrire.
+  await ipad.getByRole('button', { name: "Utiliser l'appli sur cet appareil" }).click();
+  await ipad.getByRole('dialog').getByRole('button', { name: /Hugo/ }).click();
+  await ipad.fill('#pin-code', '2580');
+  await see(ipad, 'Bonjour Hugo');
+  await ipad.getByRole('link', { name: 'Production' }).first().click();
+  await ipad.locator('[data-dish="Velouté test"]').waitFor();
+  assert.equal(await ipad.locator('#prod-pick').count(), 0, "l'iPad n'écrit pas les besoins");
+  await ipad.getByLabel('Velouté test fait').check();
+  await ipad.getByTestId('prod-progression').getByText('2 sur 2 faits').waitFor();
+  await shot(ipad, '13zda-production-ipad');
+  await ipad.getByRole('button', { name: /Terminer/ }).click();
+  await see(ipad, 'Scanne ce code pour pointer');
+
+  // Demain : Inès reprend la journée ; quantités recopiées, sans « déjà prêt » ni les cases cochées.
+  await ines.getByRole('group', { name: 'Jours' }).getByRole('button', { name: 'Demain' }).click();
+  await see(ines, 'Rien de prévu pour ce jour.');
+  await ines.getByRole('button', { name: 'Reprendre un autre jour' }).click();
+  await ines.fill('#prod-copy-from', psqlProd('select public.service_day()'));
+  await ines.getByRole('dialog').getByRole('button', { name: 'Reprendre', exact: true }).click();
+  await see(ines, '1 fiche reprise');
+  await ines.locator('[data-dish="Velouté test"]').getByText('20 portions').waitFor();
+  await ines.locator('[data-prep="Sauce test (maison)"]').getByText('400 g').waitFor();
+  assert.equal(await ines.locator('input[aria-label="Velouté test fait"]:checked').count(), 0, 'rien de coché le lendemain');
+  step("production du jour : la cheffe écrit les besoins de la cuisine Nuba, l'appli calcule préparations et ingrédients, l'équipe coche, iPad compris");
 
   // 13 decies quater. Tableau de bord financier : les gérants seulement.
   await boss.goto(APP + '#/tableau-de-bord');
