@@ -1,6 +1,7 @@
 import { useCallback, useState, type ChangeEvent, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { Icon, type IconName } from '../components/Icon';
+import { CaisseAutoAdmin } from '../components/CaisseAuto';
 import { RightsPicker } from '../components/Rights';
 import { Avatar, Field, Layout, Loading, Section, Sheet, Spinner, useToast } from '../components/ui';
 import { useQuery } from '@tanstack/react-query';
@@ -224,6 +225,7 @@ export default function Settings() {
 
         <div className="stack">
           <PushAdmin />
+          <CaisseAutoAdmin />
 
           <Section title="E-mails" right={<button type="button" className="link" onClick={() => setMailSheet(true)}>Régler</button>}>
             {mail.isLoading ? <Loading /> : mail.error ? <div className="list"><p className="empty err">{frError(mail.error)}</p></div> : (
@@ -704,7 +706,7 @@ function ZeltySheet({ url: old, onClose }: { url: string; onClose: () => void })
         <Field label="Lien du tableau de bord Zelty" hint="La comptable s'y connecte avec son propre accès Zelty (à créer dans Zelty).">
           <input className="in" id="zelty-url" type="url" inputMode="url" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://…" />
         </Field>
-        <p className="note">Plus tard, une fois l'abonnement et l'accès à Zelty activés, l'appli lira elle-même les Z de caisse de chaque jour et les encaissements.</p>
+        <p className="note">Avec la caisse automatique (Administration, Caisse automatique), l'appli lit elle-même chaque jour les ventes et les encaissements dans Zelty ; la comptable les retrouve dans chaque fermeture.</p>
         {err && <p className="err" role="alert">{err}</p>}
         <button className="btn pri block" disabled={busy}>{busy ? <Spinner /> : 'Enregistrer'}</button>
       </form>
@@ -816,7 +818,7 @@ function MailSheet({ settings, onClose }: { settings: EmailSettings; onClose: ()
     if (error) return toast(frError(error), 'bad');
     if (!data) return toast("pg_cron n'est pas activé : dans Supabase, Database, Extensions, active « pg_cron », puis réessaie.", 'bad');
     await refresh('emails');
-    toast('Rappels planifiés : réservations à partir de 10 h, tâches de 16 h à 21 h, planning toutes les 10 minutes');
+    toast('Rappels planifiés : réservations à partir de 10 h, tâches de 16 h à 21 h, planning toutes les 5 minutes, caisse chaque heure');
   }
 
   async function save(e: FormEvent) {

@@ -15,6 +15,12 @@ describe('fermeture de caisse', () => {
     expect(maxGap(c)).toBe(1);
   });
 
+  it('avec Zelty et Yavin, compare le terminal aux cartes et titres par carte encaissés', () => {
+    const c = calc({ ...blank, counts: { 5000: 7 }, float_start: '150', z_cash: '200', float_end: '150', z_card: '650', z_meal: '150', z_meal_card: '50', tpe_total: 705 });
+    expect(c).toMatchObject({ counted: 350, expected: 350, cashGap: 0, cardGap: 5, deposit: 200 });
+    expect(calc({ ...blank, z_card: '650', card_counted: '640', tpe_total: null }).cardGap).toBe(-10);
+  });
+
   it('fait les chiffres du tableau de bord', () => {
     const mk = (day: string, z: number, covers = 10, status: 'closed' | 'draft' = 'closed') => ({ day, status, z_total: z, z_covers: covers, z_card: z / 2, z_cash: z / 4, z_meal: 0, z_cheque: 0, z_other: 0, cash_gap: -1 } as unknown as CashClosing);
     const s = cashStats([mk('2026-11-24', 1000), mk('2026-11-20', 500), mk('2026-11-12', 300), mk('2026-10-20', 800), mk('2026-11-25', 9999, 1, 'draft')], '2026-11-25');
@@ -35,5 +41,7 @@ describe('fermeture de caisse', () => {
     expect(row).toContain(';Théo;Rendu erreur de monnaie');
     expect(head).toContain(';Dépenses;Factures jointes;');
     expect(row).toContain(';12;1/2;');   // dépenses, puis factures jointes
+    expect(head).toContain(';CB (terminal);Terminal Yavin;Écart espèces;');
+    expect(row).toContain(';Z recopié;Théo;');
   });
 });

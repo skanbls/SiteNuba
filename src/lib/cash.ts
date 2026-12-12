@@ -40,6 +40,12 @@ export interface CashClosing {
   bank_deposit: number | null;
   note: string;
   has_photo: boolean;
+  /** Migration 0035 : titres-restaurant par carte (terminal), total du terminal Yavin, détail lu dans Zelty (null : Z recopié). */
+  z_meal_card?: number | null;
+  tpe_total?: number | null;
+  tpe_detail?: { count?: number; refunds?: number; gifts?: number; by_scheme?: Record<string, number>; read_at?: string } | null;
+  z_detail?: Record<string, unknown> | null;
+  auto_at?: string | null;
   closed_by: string | null;
   closed_at: string | null;
   updated_at: string;
@@ -69,8 +75,11 @@ export function cashTotal(counts: Record<string, string | number>): number | nul
 
 export interface CashCalc { counted: number | null; expenses: number; expected: number | null; cashGap: number | null; cardGap: number | null; mealGap: number | null; chequeGap: number | null; deposit: number | null }
 
-/** Les mêmes calculs que la base : espèces attendues, écarts, remise en banque. */
-export function calc(f: { counts: Record<string, string | number>; expenses: { amount: string | number }[]; float_start: string; float_end: string; z_cash: string; z_card: string; z_meal: string; z_cheque: string; card_counted: string; meal_counted: string; cheque_counted: string }): CashCalc {
+/**
+ * Les mêmes calculs que la base : espèces attendues, écarts, remise en banque.
+ * Avec le terminal Yavin (0035), l'écart carte compare son total aux cartes et titres-restaurant par carte encaissés dans Zelty.
+ */
+export function calc(f: { counts: Record<string, string | number>; expenses: { amount: string | number }[]; float_start: string; float_end: string; z_cash: string; z_card: string; z_meal: string; z_cheque: string; card_counted: string; meal_counted: string; cheque_counted: string; tpe_total?: number | null; z_meal_card?: string | number | null }): CashCalc {
   const counted = cashTotal(f.counts);
   const expenses = round2(f.expenses.reduce((t, e) => t + Math.max(0, num(e.amount) ?? 0), 0));
   const fs = num(f.float_start), zc = num(f.z_cash);
@@ -80,7 +89,9 @@ export function calc(f: { counts: Record<string, string | number>; expenses: { a
   return {
     counted, expenses, expected,
     cashGap: gap(counted, expected),
-    cardGap: gap(num(f.card_counted), num(f.z_card)),
+    cardGap: f.tpe_total !== null && f.tpe_total !== undefined && num(f.z_card) !== null
+      ? round2(f.tpe_total - (num(f.z_card) ?? 0) - (num(f.z_meal_card ?? null) ?? 0))
+      : gap(num(f.card_counted), num(f.z_card)),
     mealGap: gap(num(f.meal_counted), num(f.z_meal)),
     chequeGap: gap(num(f.cheque_counted), num(f.z_cheque)),
     deposit: counted !== null && fe !== null ? Math.max(0, round2(counted - fe)) : null,
@@ -145,11 +156,53 @@ export const receipts = (c: Pick<CashClosing, 'expenses'>) => {
 export function closingsCsv(closings: CashClosing[], names: Map<string, string>): string {
   const f = (n: number | null) => (n === null || n === undefined ? '' : String(n).replace('.', ','));
   const head = ['Jour', 'N° de Z', 'CA TTC', 'Couverts', 'Tickets', 'Espèces (Z)', 'CB (Z)', 'Titres-restaurant (Z)', 'Chèques (Z)', 'Autres (Z)',
-    'Fond de départ', 'Espèces comptées', 'Dépenses', 'Factures jointes', 'Fond laissé', 'Remise en banque', 'CB (terminal)', 'Écart espèces', 'Écart CB', 'Écart titres', 'Écart chèques', 'Pourboires', 'Fermée par', 'Note'];
+    'Fond de départ', 'Espèces comptées', 'Dépenses', 'Factures jointes', 'Fond laissé', 'Remise en banque', 'CB (terminal)', 'Terminal Yavin', 'Écart espèces', 'Écart CB', 'Écart titres', 'Écart chèques', 'Pourboires', 'Source', 'Fermée par', 'Note'];
   const rows = [...closings].sort((a, b) => a.day.localeCompare(b.day)).map((c) => [
     c.day, c.z_number, f(c.z_total), f(c.z_covers), f(c.z_tickets), f(c.z_cash), f(c.z_card), f(c.z_meal), f(c.z_cheque), f(c.z_other),
-    f(c.float_start), f(c.cash_counted), f(c.expenses_total), receipts(c), f(c.float_end), f(c.bank_deposit), f(c.card_counted), f(c.cash_gap), f(c.card_gap),
-    f(c.meal_gap), f(c.cheque_gap), f(c.tips), names.get(c.closed_by ?? '') ?? '', c.note.replace(/\s*[\r\n;]+\s*/g, ' '),
+    f(c.float_start), f(c.cash_counted), f(c.expenses_total), receipts(c), f(c.float_end), f(c.bank_deposit), f(c.card_counted), f(c.tpe_total ?? null), f(c.cash_gap), f(c.card_gap),
+    f(c.meal_gap), f(c.cheque_gap), f(c.tips), c.z_detail ? 'Zelty' : 'Z recopié', names.get(c.closed_by ?? '') ?? '', c.note.replace(/\s*[\r\n;]+\s*/g, ' '),
   ]);
   return [head, ...rows].map((r) => r.map((x) => (/[;"]/.test(String(x)) ? `"${String(x).replace(/"/g, '""')}"` : x)).join(';')).join('\r\n');
+}
+
+/* ---------- Caisse automatique (migration 0035) : ce que Zelty et Yavin ont donné ---------- */
+export type PayKind = 'cash' | 'card' | 'meal_card' | 'meal_paper' | 'cheque' | 'other';
+export const PAY_KINDS: [PayKind, string][] = [
+  ['cash', 'Espèces'], ['card', 'Carte bancaire'], ['meal_card', 'Titres-restaurant par carte'], ['meal_paper', 'Titres-restaurant papier'],
+  ['cheque', 'Chèques'], ['other', 'Autres paiements'],
+];
+export type Kinds = Record<PayKind, number>;
+export interface AutoZelty {
+  ok: true; ca_ttc: number; ca_ht?: number | null; tickets: number; covers: number | null; open_orders: number; cancelled?: number; paid?: number;
+  z_number: string | null; z_ttc?: number | null; payments: { id: string; name: string; amount: number; guess: PayKind }[]; kinds?: Kinds;
+}
+export interface AutoYavin { ok: true; total: number; gifts: number; count: number; refunds: number; card: number; meal: number; other: number; by_scheme: Record<string, number> }
+export interface CashAuto {
+  configured: boolean;
+  status: 'queued' | 'running' | 'done' | 'error' | null;
+  requested_at: string | null;
+  finished_at: string | null;
+  /** Calculés par la base (0035) : lecture en cours, et secondes depuis la dernière lecture. */
+  pending?: boolean;
+  age?: number | null;
+  error: string;
+  zelty: AutoZelty | null;
+  yavin: AutoYavin | null;
+  tips_in_amount: boolean;
+}
+
+/** Une lecture demandée il y a moins de 2 minutes et pas encore finie : l'écran patiente. */
+export const autoPending = (a: Pick<CashAuto, 'status' | 'requested_at' | 'pending'> | null | undefined, now = Date.now()) =>
+  !!a && (a.pending ?? ((a.status === 'queued' || a.status === 'running') && !!a.requested_at && now - new Date(a.requested_at).getTime() < 120_000));
+
+/** Total du terminal à comparer aux cartes encaissées : sans le pourboire s'il est compris dans le montant Yavin. */
+export const tpeOf = (a: Pick<CashAuto, 'yavin' | 'tips_in_amount'> | null | undefined) =>
+  a?.yavin ? round2(a.yavin.total - (a.tips_in_amount ? a.yavin.gifts : 0)) : null;
+
+/** Une erreur de lecture, dite simplement. */
+export function autoError(e: string): string {
+  if (!e) return '';
+  const who = /^Zelty/.test(e) && /Yavin/.test(e) ? 'Zelty et Yavin' : /^Yavin/.test(e) ? 'Yavin' : 'Zelty';
+  if (/cl[ée] refus[ée]e|401|403/i.test(e)) return `${who} refuse la clé d'accès : préviens le gérant (Administration, Caisse automatique).`;
+  return `${who} n'a pas répondu (${e.replace(/^(Zelty|Yavin) : /, '')}). Réessaie avec « Actualiser » dans un instant.`;
 }

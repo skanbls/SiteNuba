@@ -1,0 +1,363 @@
+// Fonction Edge « caisse » de Nuba Gestion : lit les ventes dans Zelty (la caisse) et les paiements dans Yavin
+// (le terminal CB), pour la fermeture de caisse et l'onglet « Ventes du jour » du tableau de bord.
+//
+// À installer une seule fois dans Supabase : Edge Functions, « Deploy a new function », « Via Editor »,
+// nom « caisse », coller ce fichier en entier, Deploy ; puis, dans ses réglages, décocher
+// « Enforce JWT verification » (la base l'appelle sans jeton).
+// Les clés de Zelty et de Yavin sont dans le coffre de la base (Vault) sous « zelty_api_key » et « yavin_api_key » :
+// la fonction les reçoit de la base avec le travail à faire. L'adresse du projet et sa clé de service sont
+// fournies par Supabase. Rien d'autre à recopier.
+//
+// Chaque appel lit les jours en attente dans `cash_sync` (3 au plus), puis rend compte à la base.
+// L'appeler sans raison ne fait rien d'autre : il n'y a rien à protéger.
+
+declare const Deno: { serve: (h: (r: Request) => Promise<Response>) => void; env: { get: (k: string) => string | undefined } } | undefined;
+declare const EdgeRuntime: { waitUntil: (p: Promise<unknown>) => void } | undefined;
+
+export const ZELTY = 'https://api.zelty.fr/2.11';
+export const YAVIN = 'https://api.yavin.com/api/v5/pos/transactions/';
+
+export type Kind = 'cash' | 'card' | 'meal_card' | 'meal_paper' | 'cheque' | 'other';
+export interface Job { day: string; from_local: string; until_local: string }
+export interface Method { id: string; name: string; guess: Kind }
+type Obj = Record<string, unknown>;
+type Sleep = (ms: number) => Promise<unknown>;
+
+const isObj = (v: unknown): v is Obj => !!v && typeof v === 'object' && !Array.isArray(v);
+const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
+const norm = (s: string) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+
+export function num(v: unknown): number | null {
+  const n = typeof v === 'number' ? v : typeof v === 'string' && v.trim() !== '' ? Number(v.replace(',', '.')) : NaN;
+  return Number.isFinite(n) ? n : null;
+}
+
+/** La sorte d'un moyen de paiement d'après son nom : le gérant corrige dans Administration si besoin. */
+export function guessKind(name: unknown, type?: unknown): Kind {
+  const n = ` ${norm(`${typeof name === 'string' ? name : ''} ${typeof type === 'string' ? type : ''}`)} `;
+  if (/espece|\bcash\b|liquide|numeraire/.test(n)) return 'cash';
+  if (/conecs|swile|bimpli|pluxee|apetiz|carte.*(titre|ticket|resto|dej|\btr\b)|(titre|ticket|resto|\btr\b).*carte|\bctr\b/.test(n)) return 'meal_card';
+  if (/titre|ticket.*rest|\btr\b|restaurant|cheque.?dej|dejeuner|\bup\b|sodexo|edenred/.test(n)) return 'meal_paper';
+  if (/ancv|vacances/.test(n)) return 'other';
+  if (/cheque|\bchq\b/.test(n)) return 'cheque';
+  if (/\bcb\b|carte|visa|master|amex|american|\btpe\b|card|yavin|contact|bancaire|maestro|apple|google/.test(n)) return 'card';
+  return 'other';
+}
+
+const parisFmt = new Intl.DateTimeFormat('en-GB', {
+  timeZone: 'Europe/Paris', year: 'numeric', month: '2-digit', day: '2-digit',
+  hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+});
+
+/** Une date lue chez Zelty, en heure de Paris « AAAA-MM-JJ HH:MM:SS ». Sans fuseau, elle est déjà à l'heure de Paris. */
+export function parisLocal(v: unknown): string | null {
+  if (v == null || v === '') return null;
+  if (typeof v === 'string') {
+    const m = /^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2})(:\d{2})?(\.\d+)?$/.exec(v.trim());
+    if (m) return `${m[1]} ${m[2]}${m[3] ?? ':00'}`;
+  }
+  const d = typeof v === 'number' ? new Date(v < 1e12 ? v * 1000 : v) : new Date(String(v));
+  if (Number.isNaN(d.getTime())) return null;
+  const p = Object.fromEntries(parisFmt.formatToParts(d).map((x) => [x.type, x.value]));
+  return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}:${p.second}`;
+}
+
+export function addDays(day: string, n: number): string {
+  const d = new Date(`${day}T12:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + n);
+  return d.toISOString().slice(0, 10);
+}
+
+/** La forme d'une réponse, pour le réglage : noms des champs, nombres et dates ; jamais de nom ni de coordonnées de client. */
+export function shape(v: unknown, key = '', depth = 0): unknown {
+  if (/custom|client|mail|phone|tel|address|adress|first.?name|last.?name|comment|note|card.?num|\bpan\b|holder|loyalty/i.test(key)) return '…';
+  if (Array.isArray(v)) return v.length ? [shape(v[0], key, depth + 1), `${v.length} élément(s)`] : [];
+  if (isObj(v)) {
+    if (depth > 4) return '{…}';
+    return Object.fromEntries(Object.entries(v).slice(0, 40).map(([k, x]) => [k, shape(x, k, depth + 1)]));
+  }
+  if (typeof v === 'number' || typeof v === 'boolean' || v == null) return v;
+  if (typeof v === 'string' && /(_at|date|status|type|mode|scheme|currency|time)$/i.test(key)) return v.slice(0, 40);
+  return typeof v;
+}
+
+const errText = (e: unknown) => String((e as Error)?.message ?? e).slice(0, 200);
+
+// ---------- Zelty -------------------------------------------------------------------------------
+function orderCents(o: Obj, field: 'inc' | 'exc'): number | null {
+  const p = o.price;
+  if (isObj(p)) return num(field === 'inc' ? (p.final_amount_inc_tax ?? p.amount_inc_tax ?? p.total_inc_tax ?? p.amount) : (p.final_amount_exc_tax ?? p.amount_exc_tax));
+  return field === 'inc' ? num(o.final_amount_inc_tax ?? p ?? o.total ?? o.amount) : num(o.final_amount_exc_tax);
+}
+
+function txCents(t: Obj): number | null {
+  const p = t.price ?? t.amount ?? t.value ?? t.total;
+  if (isObj(p)) return num(p.amount ?? p.final_amount_inc_tax ?? p.value);
+  return num(p);
+}
+
+function slug(s: string) {
+  return norm(s).replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 30) || 'inconnu';
+}
+
+function txMethod(t: Obj): { id: string; name: string } {
+  const m = isObj(t.method) ? t.method : isObj(t.transaction_method) ? t.transaction_method : null;
+  const raw = t.method_id ?? t.id_method ?? t.transaction_method_id ?? t.id_transaction_method ?? m?.id
+    ?? (typeof t.method === 'number' || typeof t.method === 'string' ? t.method : null);
+  const name = String(m?.name ?? t.method_name ?? t.name ?? '');
+  const id = raw == null || raw === '' ? `nom-${slug(name)}` : String(raw).replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40) || `nom-${slug(name)}`;
+  return { id, name };
+}
+
+function isCancelled(o: Obj) {
+  return o.cancelled === true || o.canceled === true || !!o.cancelled_at || !!o.canceled_at
+    || /cancel|annul/i.test(String(o.status ?? '')) || /cancel|annul/i.test(String(o.state ?? ''));
+}
+
+/** Les ventes d'un jour de service : commandes réglées entre `from` et `until` (heure de Paris), par moyen de paiement. Montants Zelty en centimes. */
+export function summarizeZelty(orders: unknown[], methods: Method[], job: Job, closures: unknown[] = []) {
+  const byId = new Map(methods.map((m) => [m.id, m]));
+  const list = orders.filter(isObj);
+  const hasClosed = list.some((o) => 'closed_at' in o);
+  const inside = (t: string | null) => !!t && t >= job.from_local && t < job.until_local;
+  let ca = 0, ht = 0, tickets = 0, covers = 0, seats = false, open = 0, cancelled = 0;
+  const pay = new Map<string, { id: string; name: string; cents: number }>();
+  const seen = new Set<string>();
+  for (const o of list) {
+    const key = o.id == null ? '' : String(o.id);
+    if (key && seen.has(key)) continue;
+    if (key) seen.add(key);
+    if (hasClosed && !o.closed_at) {
+      if (!isCancelled(o) && inside(parisLocal(o.created_at))) open++;
+      continue;
+    }
+    if (!inside(parisLocal(hasClosed ? o.closed_at : (o.created_at ?? o.date)))) continue;
+    if (isCancelled(o)) { cancelled++; continue; }
+    ca += orderCents(o, 'inc') ?? 0;
+    ht += orderCents(o, 'exc') ?? 0;
+    tickets++;
+    const s = num(o.seats ?? o.covers ?? o.nb_covers ?? o.guests);
+    if (s != null && s > 0) { covers += s; seats = true; }
+    for (const t of arr(o.transactions)) {
+      if (!isObj(t)) continue;
+      const c = txCents(t);
+      if (c == null) continue;
+      const m = txMethod(t);
+      const e = pay.get(m.id) ?? { id: m.id, name: m.name || byId.get(m.id)?.name || '', cents: 0 };
+      e.cents += c;
+      pay.set(m.id, e);
+    }
+  }
+  const payments = [...pay.values()].map((p) => ({ id: p.id, name: p.name, amount: Math.round(p.cents) / 100, guess: byId.get(p.id)?.guess ?? guessKind(p.name) }));
+  const paid = payments.reduce((n, p) => n + Math.round(p.amount * 100), 0);
+  // Le ticket Z : la clôture Zelty du jour, s'il y en a une.
+  const z = closures.filter(isObj).find((c) => String(c.date ?? '').slice(0, 10) === job.day);
+  return {
+    ok: true as const,
+    ca_ttc: Math.round(ca) / 100,
+    ca_ht: ht ? Math.round(ht) / 100 : null,
+    tickets,
+    covers: seats ? covers : null,
+    open_orders: open,
+    cancelled,
+    paid: paid / 100,
+    z_number: z?.id != null ? String(z.id) : null,
+    z_ttc: z ? (num(z.turnover) ?? 0) / 100 : null,
+    payments,
+  };
+}
+
+/** Un client Zelty : une demande par seconde au plus, reprise sur « trop de demandes » ou panne passagère. */
+export function zeltyClient(key: string, fetchFn: typeof fetch, sleep: Sleep) {
+  let last = 0;
+  return async function get(path: string): Promise<unknown> {
+    for (let i = 0; ; i++) {
+      const wait = last + 1100 - Date.now();
+      if (wait > 0) await sleep(wait);
+      last = Date.now();
+      const r = await fetchFn(`${ZELTY}${path}`, { headers: { Authorization: `Bearer ${key}`, Accept: 'application/json' } });
+      if ([423, 425, 429, 502, 503, 504].includes(r.status) && i < 3) { await sleep(2000 * (i + 1)); continue; }
+      const text = await r.text();
+      let j: unknown = null;
+      try { j = JSON.parse(text); } catch { /* réponse illisible */ }
+      const msg = isObj(j) ? String(j.error ?? j.message ?? j.ret ?? '') : '';
+      if (r.status === 401 || r.status === 403) throw new Error(`clé refusée (${r.status})`);
+      if (!r.ok) throw new Error(`${r.status} ${msg || text.slice(0, 120)}`.trim());
+      if (j == null) throw new Error('réponse illisible');
+      if (isObj(j) && typeof j.errno === 'number' && j.errno !== 0) throw new Error(`erreur ${j.errno} ${msg}`.trim());
+      return j;
+    }
+  };
+}
+
+export async function zeltyMethods(get: (p: string) => Promise<unknown>): Promise<Method[]> {
+  const j = await get('/transaction-methods');
+  const list = arr(isObj(j) ? (j.transaction_methods ?? j.methods ?? j.data) : j).filter(isObj);
+  return list.slice(0, 60).map((m) => {
+    const name = String(m.name ?? '');
+    const id = m.id == null ? `nom-${slug(name)}` : String(m.id).replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40);
+    return { id, name, guess: guessKind(name, m.type) };
+  });
+}
+
+export async function readZelty(job: Job, get: (p: string) => Promise<unknown>, methods: Method[]) {
+  const orders: unknown[] = [];
+  let pages = 0;
+  for (let off = 0; pages < 40; off += 200) {
+    const q = new URLSearchParams({ from: job.day, to: addDays(job.day, 2) });
+    q.append('expand[]', 'transactions');
+    q.append('expand[]', 'transactions.method');
+    q.set('limit', '200');
+    q.set('offset', String(off));
+    const j = await get(`/orders?${q}`);
+    const list = arr(isObj(j) ? (j.orders ?? j.data) : j);
+    orders.push(...list);
+    pages++;
+    if (list.length < 200) break;
+  }
+  let closures: unknown[] = [];
+  try {
+    const j = await get(`/closures?${new URLSearchParams({ after: addDays(job.day, -1), before: addDays(job.day, 2), limit: '50' })}`);
+    closures = arr(isObj(j) ? (j.closures ?? j.data) : j);
+  } catch { /* le numéro du Z est facultatif */ }
+  const sample = orders.filter(isObj).find((o) => arr(o.transactions).length > 0) ?? orders[0];
+  return {
+    ...summarizeZelty(orders, methods, job, closures),
+    diag: {
+      orders_read: orders.length, pages,
+      order: shape(sample), closure: shape(closures[0]),
+      method_names: methods.map((m) => `${m.id} ${m.name}`).slice(0, 30),
+    },
+  };
+}
+
+// ---------- Yavin -------------------------------------------------------------------------------
+/** Les paiements acceptés du terminal : ventes moins remboursements, en euros (Yavin compte en centimes). */
+export function summarizeYavin(txs: unknown[]) {
+  let total = 0, gifts = 0, count = 0, refunds = 0, card = 0, meal = 0, other = 0;
+  const byScheme: Record<string, number> = {};
+  const terminals = new Set<string>();
+  const seen = new Set<string>();
+  for (const t of txs) {
+    if (!isObj(t)) continue;
+    const id = String(t.transactionId ?? t.transaction_id ?? '');
+    if (id && seen.has(id)) continue;
+    if (id) seen.add(id);
+    if (String(t.status ?? '').toLowerCase() !== 'ok') continue;
+    const a = num(t.amount) ?? 0;
+    const g = num(t.giftAmount ?? t.gift_amount) ?? 0;
+    const sign = /credit|refund|reversal|cancel|rembours|annul/i.test(String(t.type ?? 'debit')) ? -1 : 1;
+    if (sign < 0) refunds += a; else count++;
+    total += sign * a;
+    gifts += sign * g;
+    const scheme = String(t.scheme ?? '').toUpperCase() || 'AUTRE';
+    byScheme[scheme] = (byScheme[scheme] ?? 0) + sign * a;
+    if (scheme === 'CONECS') meal += sign * a;
+    else if (scheme === 'ANCV') other += sign * a;
+    else card += sign * a;
+    if (typeof t.serialNumber === 'string' && t.serialNumber) terminals.add(t.serialNumber.slice(0, 40));
+  }
+  const eur = (c: number) => Math.round(c) / 100;
+  return {
+    ok: true as const,
+    total: eur(total), gifts: eur(gifts), count, refunds: eur(refunds), card: eur(card), meal: eur(meal), other: eur(other),
+    by_scheme: Object.fromEntries(Object.entries(byScheme).map(([k, v]) => [k, eur(v)])),
+    terminals: [...terminals],
+  };
+}
+
+export async function readYavin(job: Job, key: string, serials: string[], fetchFn: typeof fetch, sleep: Sleep) {
+  const [startDate, startTime] = job.from_local.split(' ');
+  const [endDate, endTime] = job.until_local.split(' ');
+  const txs: unknown[] = [];
+  let pages = 0;
+  for (let offset = 0; pages < 50; offset += 200) {
+    const body: Obj = { startDate, startTime, endDate, endTime, timezone: 'Europe/Paris', limit: 200, offset };
+    if (serials.length) body.serialNumbers = serials;
+    let j: unknown = null;
+    for (let i = 0; ; i++) {
+      const r = await fetchFn(YAVIN, { method: 'POST', headers: { 'Yavin-Secret': key, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      if ([429, 502, 503, 504].includes(r.status) && i < 3) { await sleep(2000 * (i + 1)); continue; }
+      const text = await r.text();
+      try { j = JSON.parse(text); } catch { j = null; }
+      if (r.status === 401 || r.status === 403) throw new Error(`clé refusée (${r.status})`);
+      if (!r.ok) throw new Error(`${r.status} ${isObj(j) ? String(j.message ?? j.error ?? '') : text.slice(0, 120)}`.trim());
+      if (!isObj(j)) throw new Error('réponse illisible');
+      break;
+    }
+    const o = j as Obj;
+    const list = arr(o.transactions);
+    txs.push(...list);
+    pages++;
+    const total = num(o.total);
+    if (list.length < 200 || (total != null && offset + list.length >= total)) break;
+    await sleep(300);
+  }
+  return { ...summarizeYavin(txs), diag: { transactions_read: txs.length, pages, transaction: shape(txs[0]) } };
+}
+
+// ---------- Un appel ----------------------------------------------------------------------------
+interface Batch { jobs?: Job[]; zelty_key?: string | null; yavin_key?: string | null; serials?: string[] | null }
+
+/** Prend les jours à lire, lit Zelty et Yavin, rend compte à la base. Une source en panne n'empêche pas l'autre. */
+export async function run(env: { url: string; serviceKey: string }, fetchFn: typeof fetch = fetch,
+  sleep: Sleep = (ms) => new Promise((r) => setTimeout(r, ms))) {
+  const rpc = async (name: string, args: Record<string, unknown> = {}) => {
+    const r = await fetchFn(`${env.url.replace(/\/$/, '')}/rest/v1/rpc/${name}`, {
+      method: 'POST',
+      headers: { apikey: env.serviceKey, Authorization: `Bearer ${env.serviceKey}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(args),
+    });
+    if (!r.ok) throw new Error(`${name} : ${r.status} ${(await r.text()).slice(0, 200)}`);
+    const t = await r.text();
+    return t ? JSON.parse(t) : null;
+  };
+  const batch = (await rpc('cash_sync_batch', { p_limit: 3 }) ?? {}) as Batch;
+  const jobs = arr(batch.jobs) as Job[];
+  if (!jobs.length) return { jobs: 0, read: 0 };
+  const get = batch.zelty_key ? zeltyClient(batch.zelty_key, fetchFn, sleep) : null;
+  let methods: Method[] = [];
+  if (get) {
+    try { methods = await zeltyMethods(get); } catch { /* la lecture des commandes dira pourquoi */ }
+  }
+  const terminals = new Set<string>();
+  const results = [];
+  for (const job of jobs) {
+    const zelty = get ? await readZelty(job, get, methods).catch((e) => ({ ok: false, error: errText(e) })) : { ok: false, skipped: true };
+    const yavin = batch.yavin_key
+      ? await readYavin(job, batch.yavin_key, arr(batch.serials).map(String), fetchFn, sleep).catch((e) => ({ ok: false, error: errText(e) }))
+      : { ok: false, skipped: true };
+    if ('terminals' in yavin) yavin.terminals.forEach((t) => terminals.add(t));
+    results.push({ day: job.day, zelty, yavin });
+  }
+  await rpc('cash_sync_done', { p: { results, methods, terminals: [...terminals] } });
+  return { jobs: jobs.length, read: results.filter((r) => r.zelty.ok || r.yavin.ok).length };
+}
+
+const cors = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
+  'Access-Control-Allow-Methods': 'POST, GET, OPTIONS',
+};
+
+/** Avec `background` (Supabase), la réponse part tout de suite et la lecture continue : la base n'attend pas. */
+export async function handler(req: Request, env: { url: string; serviceKey: string }, fetchFn: typeof fetch = fetch,
+  background?: (p: Promise<unknown>) => void, sleep?: Sleep): Promise<Response> {
+  if (req.method === 'OPTIONS') return new Response('ok', { headers: cors });
+  const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { ...cors, 'Content-Type': 'application/json' } });
+  if (background) {
+    background(run(env, fetchFn, sleep).catch(() => null));
+    return json({ ok: true, started: true }, 202);
+  }
+  try {
+    return json({ ok: true, ...(await run(env, fetchFn, sleep)) });
+  } catch (e) {
+    return json({ ok: false, error: errText(e) }, 500);
+  }
+}
+
+if (typeof Deno !== 'undefined') {
+  const env = { url: Deno.env.get('SUPABASE_URL') ?? '', serviceKey: Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '' };
+  const bg = typeof EdgeRuntime !== 'undefined' && typeof EdgeRuntime?.waitUntil === 'function' ? (p: Promise<unknown>) => EdgeRuntime!.waitUntil(p) : undefined;
+  Deno.serve((req) => handler(req, env, fetch, bg));
+}

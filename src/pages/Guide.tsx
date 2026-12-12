@@ -126,10 +126,10 @@ const PARTS: Part[] = [
     body: (
       <ol>
         <li>En fin de journée, ouvre <b>Fermeture de caisse</b> (sur l'iPad ou ton téléphone). Fais d'abord la checklist de fermeture si elle existe : elle s'affiche en haut.</li>
-        <li><b>1. Le ticket Z</b> : imprime le Z de Zelty, recopie son numéro, le CA TTC, les couverts et chaque moyen de paiement. Prends-le en photo avec <B>Photo du Z</B>.</li>
-        <li><b>2. Les espèces</b> : le fond de départ est déjà rempli (celui laissé la veille). Compte les billets et les pièces, note les achats payés avec l'argent de la caisse (glaçons, pain…) et prends en photo la facture ou le ticket de chacun avec <B>Facture</B>, puis indique le fond que tu laisses pour demain.</li>
-        <li><b>3. Carte bancaire</b> : recopie le total du ticket de fin de journée du terminal CB, puis les titres-restaurant et les chèques.</li>
-        <li><b>4. Le bilan</b> montre les écarts en direct. Au-delà de 2 €, explique l'écart dans la note (rendu de monnaie, ticket annulé…).</li>
+        <li><b>1. Les ventes, lues dans Zelty et Yavin</b> : le CA, les additions, chaque moyen de paiement et le terminal CB arrivent tout seuls. Rien à recopier. S'il reste une addition ouverte dans Zelty, encaisse-la puis touche <B>Actualiser</B>.</li>
+        <li><b>2. Les espèces</b>, la seule chose à compter : les fonds de caisse sont déjà remplis. Compte les billets et les pièces, note les achats payés avec l'argent de la caisse (glaçons, pain…) et prends en photo la facture ou le ticket de chacun avec <B>Facture</B>.</li>
+        <li><b>3. Le bilan</b> montre les écarts en direct : espèces, et terminal CB comparé à Zelty. Au-delà de 2 € d'écart d'espèces, explique-le dans la note (rendu de monnaie, ticket annulé…).</li>
+        <li>Si Zelty ne répond pas, l'écran demande de recopier le ticket Z (et de le prendre en photo) : tu peux clôturer quand même.</li>
         <li><B>Enregistrer le brouillon</B> pour reprendre plus tard, sur n'importe quel appareil ; <B>Clôturer la caisse</B> quand tout est juste. Le gérant reçoit le récapitulatif. Une fois clôturée, seuls le gérant et le responsable de la caisse peuvent corriger.</li>
       </ol>
     ),
@@ -298,7 +298,8 @@ const PARTS: Part[] = [
         <li><b>Planning</b> : <B>Service</B> pour planifier, <B>Recopier la semaine précédente</B>, et les demandes de congé et d'échange à accepter. Le planning peut aussi venir de l'onglet « Planning équipe » de ton fichier tableau de bord : le script Google l'envoie toutes les dix minutes, et chacun est prévenu des changements. <B>Qui afficher</B> (dans Vue de la semaine) retire une personne du planning de l'équipe, sans toucher à ses services. Pour une coupure (midi puis soir), touche <B>Ajouter une coupure</B> en créant le service, ou le petit « + » sous un service déjà posé : la personne a alors deux services le même jour.</li>
         <li><b>Notifications de l'appli</b> (Administration) : à installer une fois dans Supabase en suivant les étapes de <B>Installer</B>. Ensuite, chacun les active dans Mon compte.</li>
         <li><b>Livraisons et stocks</b> : le catalogue vient de l'onglet PRIX INGREDIENTS de la mercuriale Nuba (par le script Google). Dans Administration, « Livraisons et stocks » explique comment activer la lecture des bons ; tu reçois un e-mail à chaque écart de livraison.</li>
-        <li><b>Fermeture de caisse</b> : rubrique <B>Historique</B> pour revoir chaque soir, corriger une fermeture et exporter le mois. Le tableau de bord montre le CA, les couverts, le ticket moyen et les écarts ; les totaux de chaque semaine vont aussi dans « Saisie hebdo » du fichier. L'accès « Caisse » se confie à un responsable.</li>
+        <li><b>Fermeture de caisse</b> : rubrique <B>Historique</B> pour revoir chaque soir, corriger une fermeture et exporter le mois. Le tableau de bord montre le CA, les couverts, le ticket moyen et les écarts. L'accès « Caisse » se confie à un responsable.</li>
+        <li><b>Caisse automatique</b> (Administration) : à installer une fois en suivant les étapes de <B>Installer</B> (clés Zelty et Yavin au coffre de Supabase, fonction « caisse »). Ensuite, l'équipe ne compte que les espèces, et chaque matin le script Google recopie la veille dans « Ventes du jour » de ton fichier tableau de bord. Dans <B>Réglages</B> : le fond de caisse habituel, la sorte de chaque moyen de paiement de Zelty, et <B>Lire ce jour</B> pour vérifier un jour passé.</li>
       </ul>
     ),
   },

@@ -2009,6 +2009,63 @@ async function main() {
   await noOverflow(boss, 'équipe du jour avec une coupure');
   step("planning : une coupure met deux services le même jour, sans chevauchement ; l'équipe du jour les montre sur une ligne");
 
+  // 13 octodecies. Caisse automatique : Zelty et Yavin donnent les ventes, Théo ne compte que les espèces.
+  // La fonction « caisse » est imitée : la base reçoit ce qu'elle aurait lu (montants inventés).
+  psql(`delete from public.cash_closings where day = '${cashDay}'; delete from public.cash_sync where true; delete from net.sent where true;
+        insert into vault.decrypted_secrets (name, decrypted_secret) values ('zelty_api_key', 'zelty-e2e'), ('yavin_api_key', 'yavin-e2e');
+        update public.cash_auto set usual_float = 150 where id`);
+  await boss.goto(APP + '#/reglages');
+  await boss.locator('[data-source="Zelty"]').getByText('En attente').waitFor();
+  assert.equal(psql(`select function_url from public.cash_auto`), 'http://127.0.0.1:54321/functions/v1/caisse', "l'adresse de la fonction caisse est apprise");
+  await theo.goto(APP + '#/caisse');
+  await theo.locator('[data-testid="caisse-auto"]').getByText('Lecture de Zelty et Yavin…').waitFor();
+  assert.equal(psql(`select count(*) from net.sent where url = 'http://127.0.0.1:54321/functions/v1/caisse'`), '1', 'la lecture est demandée à la fonction');
+  assert.equal(await theo.locator('#z-total').count(), 0, 'rien à recopier du Z');
+  assert.equal(await theo.locator('#card-counted').count(), 0, 'ni le ticket du terminal');
+  psql(`select public.cash_sync_batch(3)`);
+  psql(`select public.cash_sync_done($j$${JSON.stringify({
+    results: [{
+      day: cashDay,
+      zelty: { ok: true, ca_ttc: 1480.5, tickets: 52, covers: 61, open_orders: 0, z_number: 'Z-77', payments: [
+        { id: '1', name: 'Espèces', amount: 320.5, guess: 'cash' }, { id: '2', name: 'CB', amount: 1010, guess: 'card' },
+        { id: '3', name: 'Swile', amount: 60, guess: 'meal_card' }, { id: '4', name: 'Ticket resto', amount: 90, guess: 'meal_paper' }] },
+      yavin: { ok: true, total: 1070, gifts: 3, count: 48, refunds: 0, card: 1010, meal: 60, other: 0, by_scheme: { CB: 1010, CONECS: 60 }, terminals: ['SN-E2E'] },
+    }],
+    methods: [{ id: '1', name: 'Espèces', guess: 'cash' }, { id: '2', name: 'CB', guess: 'card' }, { id: '3', name: 'Swile', guess: 'meal_card' }, { id: '4', name: 'Ticket resto', guess: 'meal_paper' }],
+    terminals: ['SN-E2E'],
+  })}$j$::jsonb)`);
+  const autoBox = theo.locator('[data-testid="caisse-auto"]');
+  await autoBox.locator('[data-auto="ca"]').getByText(/1\s480,50\s€/).waitFor();
+  await autoBox.locator('[data-auto="tickets"]').getByText('52 additions · 61 couverts').waitFor();
+  await autoBox.locator('[data-kind="meal_paper"]').getByText(/90,00\s€/).waitFor();
+  await autoBox.locator('[data-auto="yavin"]').getByText(/1\s070,00\s€/).waitFor();
+  assert.equal(await theo.inputValue('#float-start'), '150', 'fond de départ prérempli');
+  assert.equal(await theo.inputValue('#float-end'), '150', 'fond laissé prérempli');
+  for (const [id, v] of [['#cnt-5000', '9'], ['#cnt-2000', '1'], ['#cnt-50', '1']]) await theo.fill(id, v);
+  await theo.getByTestId('cash-counted').getByText(/470,50\s€/).waitFor();
+  await theo.locator('[data-gap="Écart espèces"]').getByText(/^0,00\s€$/).waitFor();
+  await theo.locator('[data-gap="Écart terminal Yavin"]').getByText(/^0,00\s€$/).waitFor();
+  await theo.getByTestId('bank-deposit').getByText(/320,50\s€/).waitFor();
+  await noOverflow(theo, 'fermeture de caisse automatique');
+  await shot(theo, '13zo-caisse-automatique');
+  await theo.getByRole('button', { name: 'Clôturer la caisse' }).click();
+  await see(theo, 'Caisse clôturée');
+  assert.equal(psql(`select z_total || ' ' || z_cash || ' ' || z_meal || ' ' || tpe_total || ' ' || card_gap || ' ' || cash_gap || ' ' || tips from public.cash_closings where day = '${cashDay}'`),
+    '1480.50 320.50 150.00 1070.00 0.00 0.00 3.00', 'la fermeture garde les chiffres de Zelty et Yavin');
+  assert.equal(psql(`select count(*) from public.email_outbox where kind = 'fermeture_caisse' and body like '%Chiffres lus dans Zelty et Yavin.%Terminal Yavin : 1 070,00 €%'`), '1',
+    'le récapitulatif au gérant dit d\'où viennent les chiffres');
+  // Le gérant retrouve Zelty et Yavin reliés, et la sorte de chaque moyen de paiement.
+  await boss.reload();
+  await boss.locator('[data-source="Zelty"]').getByText('Relié').waitFor();
+  await boss.locator('[data-source="Yavin"]').getByText('Relié').waitFor();
+  await boss.getByTestId('caisse-auto-admin').click();
+  assert.equal(await boss.locator('[data-method="Swile"] select').inputValue(), 'meal_card', 'Swile est un titre-restaurant par carte');
+  assert.equal(await boss.inputValue('#caisse-float'), '150');
+  await shot(boss, '13zo-caisse-automatique-reglages');
+  await boss.getByRole('button', { name: 'Fermer' }).click();
+  psql(`delete from vault.decrypted_secrets where name in ('zelty_api_key', 'yavin_api_key'); delete from public.cash_sync where true`);
+  step("caisse automatique : Zelty et Yavin donnent le CA, les paiements et le terminal ; Théo ne compte que les espèces, les écarts sont relevés");
+
   // 14. Le gérant désactive Théo : il perd l'accès.
   await boss.goto(APP + '#/equipe');
   await boss.locator('button.row', { hasText: 'Théo Martin' }).click();

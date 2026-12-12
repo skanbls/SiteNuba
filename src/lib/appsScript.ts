@@ -71,6 +71,7 @@ export function buildAppsScript(o: ScriptOptions): string {
     adresseSite: `${o.url.replace(/\/$/, '')}/rest/v1/rpc/sync_site`,
     adressePlanning: `${o.url.replace(/\/$/, '')}/rest/v1/rpc/sync_planning`,
     adresseCaisse: `${o.url.replace(/\/$/, '')}/rest/v1/rpc/closings_weekly`,
+    adresseVentes: `${o.url.replace(/\/$/, '')}/rest/v1/rpc/closings_daily`,
     adresseProduits: `${o.url.replace(/\/$/, '')}/rest/v1/rpc/sync_merc_products`,
     adresseDocuments: `${o.url.replace(/\/$/, '')}/rest/v1/rpc/drive_plan`,
     adresseDocumentsFaits: `${o.url.replace(/\/$/, '')}/rest/v1/rpc/drive_done`,
@@ -83,7 +84,8 @@ export function buildAppsScript(o: ScriptOptions): string {
   return `/**
  * Nuba Gestion : envoie les mercuriales Saveurs Nomades, Comptoir Méditerranéen et Nuba,
  * le tableau de bord financier, le contenu du site (programmation, exposition) et une copie
- * du dossier Drive des salariés vers l'appli.
+ * du dossier Drive des salariés vers l'appli ; recopie les ventes de chaque jour (Zelty)
+ * dans l'onglet « Ventes du jour » du tableau de bord.
  * Généré par l'appli (Administration, Mercuriales) le ${o.date}.
  *
  * Mise en route, une seule fois :
@@ -114,9 +116,10 @@ function nubaEnvoyer_(force) {
   var debut = Date.now();
   var props = PropertiesService.getScriptProperties();
   var erreurs = [];
-  // D'abord les chiffres de caisse dans « Saisie hebdo » : le tableau de bord part ensuite avec eux.
+  // D'abord les chiffres de caisse (« Ventes du jour », et « Saisie hebdo » s'il existe) : le tableau de bord part ensuite avec eux.
   if (NUBA.mercuriales.tableau) {
     try { nubaCaisseHebdo_(); } catch (e) { erreurs.push('caisse : ' + (e && e.message ? e.message : e)); }
+    try { nubaVentesDuJour_(); } catch (e) { erreurs.push('ventes du jour : ' + (e && e.message ? e.message : e)); }
   }
   ['saveurs_nomades', 'comptoir', 'nuba', 'tableau', 'site'].forEach(function (marque) {
     var id = NUBA.mercuriales[marque];
@@ -192,7 +195,7 @@ function nubaRaison_(res, code, corps, marque) {
   if (res && res.error === 'payload') return 'contenu illisible (onglet renommé ou vidé ?).';
   if (res && res.error === 'empty') return "le dossier des salariés paraît vide : rien n'a été retiré. Vérifie son lien dans l'appli.";
   if (res && res.error === 'db') return 'refusé par la base : ' + res.message;
-  if (code === 404) return "l'appli attend la mise à jour " + ({ nuba: '0017', tableau: '0019', site: '0024', caisse: '0026', planning: '0027', documents: '0028', produits: '0029' }[marque] || '0011') + ' de sa base.';
+  if (code === 404) return "l'appli attend la mise à jour " + ({ nuba: '0017', tableau: '0019', site: '0024', caisse: '0026', planning: '0027', documents: '0028', produits: '0029', ventes: '0035' }[marque] || '0011') + ' de sa base.';
   return 'réponse ' + code + ' : ' + String(corps).slice(0, 200);
 }
 
@@ -548,6 +551,68 @@ function nubaCaisseHebdo_() {
       cell.setValue(Number(x[1]));
       cell.setNote(NUBA_NOTE_CAISSE + ' (' + w.days + ' jour' + (w.days > 1 ? 's' : '') + ').');
     });
+  }
+}
+
+// ---------- Caisse : chaque jour terminé dans « Ventes du jour » (Zelty, ou la fermeture de l'appli) ----------
+// CA TTC total, encaissé CB, espèces, titres-restaurant et autres, tickets, couverts, et « Zelty » en colonne Source.
+// Une ligne remplie à la main (Source vide et une case saisie) reste telle quelle ; l'appli ne réécrit que ses lignes.
+function nubaVentesDuJour_() {
+  var ss = SpreadsheetApp.openById(NUBA.mercuriales.tableau);
+  var sh = ss.getSheetByName('Ventes du jour');
+  if (!sh) return;
+  var rep = UrlFetchApp.fetch(NUBA.adresseVentes, {
+    method: 'post', contentType: 'application/json', muteHttpExceptions: true,
+    headers: { apikey: NUBA.clePublique }, payload: JSON.stringify({ p_key: NUBA.cleSynchro })
+  });
+  if (rep.getResponseCode() === 404) return;   // base pas encore à jour : rien à écrire
+  var corps = rep.getContentText();
+  var res = null;
+  try { res = JSON.parse(corps); } catch (e) { res = null; }
+  if (rep.getResponseCode() !== 200 || !res || res.ok !== true) throw new Error(nubaRaison_(res, rep.getResponseCode(), corps, 'ventes'));
+  var jours = {};
+  (res.days || []).forEach(function (j) { jours[j.day] = j; });
+  var d = sh.getDataRange().getDisplayValues();
+  var v = sh.getDataRange().getValues();
+  var h = -1, col = {};
+  for (var i = 0; i < Math.min(d.length, 12) && h === -1; i++) {
+    var c2 = {};
+    d[i].forEach(function (c, j) {
+      var t = nubaSansAccent_(c);
+      if (t === 'date' && c2.date === undefined) c2.date = j;
+      else if (t.indexOf('ca ttc total') === 0) c2.ca = j;
+      else if (t.indexOf('encaisse cb') === 0) c2.cb = j;
+      else if (t === 'especes') c2.especes = j;
+      else if (t.indexOf('titres-restaurant') === 0 || t.indexOf('titres restaurant') === 0) c2.titres = j;
+      else if (t === 'tickets') c2.tickets = j;
+      else if (t === 'couverts') c2.couverts = j;
+      else if (t === 'source') c2.source = j;
+    });
+    if (c2.date !== undefined && c2.ca !== undefined) { h = i; col = c2; }
+  }
+  if (h === -1) return;
+  var champs = [['ca', 'ca_ttc'], ['cb', 'card'], ['especes', 'cash'], ['titres', 'meal_other'], ['tickets', 'tickets'], ['couverts', 'covers']];
+  // Les cases saisies de la ligne : du CA TTC jusqu'à la colonne Source (exclue).
+  var derniere = col.source !== undefined ? col.source - 1 : col.ca;
+  champs.forEach(function (x) { if (col[x[0]] !== undefined && col.source === undefined) derniere = Math.max(derniere, col[x[0]]); });
+  for (var r = h + 1; r < d.length; r++) {
+    var j = jours[nubaDateIso_(d[r][col.date])];
+    if (!j) continue;
+    var src = col.source !== undefined ? nubaSansAccent_(d[r][col.source]) : '';
+    if (src.indexOf('zelty') !== 0 && src.indexOf('nuba gestion') !== 0) {
+      var saisi = false;
+      for (var c = col.ca; c <= derniere; c++) if (String(d[r][c]).trim() !== '') saisi = true;
+      if (saisi) continue;
+    }
+    champs.forEach(function (x) {
+      var c = col[x[0]], val = j[x[1]];
+      if (c === undefined || val === null || val === undefined) return;
+      val = Math.round(Number(val) * 100) / 100;
+      if (String(d[r][c]).trim() !== '' && Number(v[r][c]) === val) return;
+      sh.getRange(r + 1, c + 1).setValue(val);
+    });
+    var marque = j.source === 'zelty' ? 'Zelty' : 'Nuba Gestion (fermeture)';
+    if (col.source !== undefined && d[r][col.source] !== marque) sh.getRange(r + 1, col.source + 1).setValue(marque);
   }
 }
 

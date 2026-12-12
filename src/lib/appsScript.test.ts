@@ -393,6 +393,40 @@ describe('script Google des mercuriales', () => {
     expect(sent[1].url).toBe('https://projet.supabase.co/rest/v1/rpc/sync_dashboard');
   });
 
+  it('remplit « Ventes du jour » avec les ventes de Zelty, sans toucher une ligne remplie à la main', () => {
+    const head = ['Date', 'Jour', 'CA TTC total', 'dont bar et boissons TTC', 'dont cuisine TTC', 'dont événements et billetterie TTC', 'Encaissé CB',
+      'Espèces', 'Titres-restaurant et autres', 'Tickets', 'Couverts', 'Bière pression vendue (L)', 'Offerts TTC', 'Remises TTC', 'Annulations TTC', 'Source', 'CA HT'];
+    const blank = (date: string): Cell[] => [date, 'jeu.', ...Array(13).fill(''), '', { d: '0,00 €', v: 0 }];
+    const VENTES: Record<string, Cell[][]> = {
+      'Ventes du jour': [
+        ['Ventes du jour'], ['Rempli chaque matin par Zelty'], [], [],
+        head,
+        blank('10/12/2026'),
+        blank('11/12/2026'),
+        ['12/12/2026', 'sam.', '800', ...Array(12).fill(''), '', ''],
+        ['13/12/2026', 'dim.', { d: '100,00 €', v: 100 }, '', '', '', 60, 40, 0, 5, '', '', '', '', '', 'Zelty', ''],
+        blank('14/12/2026'),
+      ],
+    };
+    const days = JSON.stringify({ ok: true, days: [
+      { day: '2026-12-11', ca_ttc: 1234.5, card: 900, cash: 300.5, meal_other: 34, tickets: 41, covers: null, source: 'zelty' },
+      { day: '2026-12-12', ca_ttc: 999, card: 999, cash: 0, meal_other: 0, tickets: 9, covers: 9, source: 'zelty' },
+      { day: '2026-12-13', ca_ttc: 150, card: 100, cash: 40, meal_other: 10, tickets: 6, covers: 7, source: 'fermeture' },
+    ] });
+    const { g, sent } = fakeGoogle({ ID_TB: { name: 'TABLEAU', tabs: VENTES } }, (url) => (url.endsWith('/closings_daily') ? days : '{"ok":true,"counts":{}}'));
+    run(buildAppsScript({ ...opts, saveursNomades: '', comptoir: '', tableau: 'ID_TB' }), g).envoyerMaintenant();
+    expect(sent[0].url).toBe('https://projet.supabase.co/rest/v1/rpc/closings_daily');
+    expect(sent[0].body).toEqual({ p_key: 'nuba_cle' });
+    const t = VENTES['Ventes du jour'];
+    expect(t[5].slice(2, 16)).toEqual(Array(14).fill(''));   // pas de ventes ce jour-là
+    expect([t[6][2], t[6][6], t[6][7], t[6][8], t[6][9], t[6][10], t[6][15]]).toEqual([1234.5, 900, 300.5, 34, 41, '', 'Zelty']);
+    expect(t[6][3]).toBe('');   // la répartition bar / cuisine reste à faire
+    expect(t[7][2]).toBe('800');   // ligne remplie à la main
+    expect(t[7][15]).toBe('');
+    expect([t[8][2], t[8][6], t[8][9], t[8][10], t[8][15]]).toEqual([150, 100, 6, 7, 'Nuba Gestion (fermeture)']);
+    expect(sent[1].url).toBe('https://projet.supabase.co/rest/v1/rpc/sync_dashboard');
+  });
+
   it('copie le dossier des salariés : même arborescence, fichiers nouveaux ou modifiés, Google Docs en PDF', () => {
     const at = new Date(Date.UTC(2026, 10, 20, 9));
     const ROOT: FakeFolder = { id: 'RacineTest0001', name: 'DOSSIER TEST', files: [], folders: [

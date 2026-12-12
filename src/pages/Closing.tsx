@@ -3,7 +3,10 @@ import { useEffect, useMemo, useState, type ChangeEvent } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { Icon } from '../components/Icon';
 import { Chips, Field, Layout, Loading, Section, Sheet, Spinner, useToast } from '../components/ui';
-import { DENOMINATIONS, GAP_LIMIT, calc, closingsCsv, denomLabel, isBill, maxGap, num, receipts, type CashClosing } from '../lib/cash';
+import {
+  DENOMINATIONS, GAP_LIMIT, PAY_KINDS, autoError, autoPending, calc, closingsCsv, denomLabel, isBill, maxGap, num, receipts, tpeOf,
+  type CashAuto, type CashClosing,
+} from '../lib/cash';
 import { useChecklists, useTeam } from '../lib/data';
 import { resizePhoto } from '../lib/process';
 import { useCan } from '../lib/rights';
@@ -16,7 +19,13 @@ const signed = (n: number | null | undefined) => (n === null || n === undefined 
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 const longDay = (d: string) => cap(fmtDayLong(fromDayKey(d)));
 
-interface Got { day: string; closing: CashClosing | null; previous_float: number | null; closed_by_name: string | null; can_edit: boolean }
+interface Got {
+  day: string; closing: CashClosing | null; previous_float: number | null; closed_by_name: string | null; can_edit: boolean;
+  /** 0035 : le fond habituel et la lecture de Zelty et Yavin. */
+  usual_float?: number | null; auto?: CashAuto;
+}
+const plural = (n: number, w: string) => `${n} ${w}${n > 1 ? 's' : ''}`;
+const wait = (ms: number) => new Promise((ok) => setTimeout(ok, ms));
 
 const Z_FIELDS = ['z_total', 'z_covers', 'z_tickets', 'z_cash', 'z_card', 'z_meal', 'z_cheque', 'z_other'] as const;
 const OTHER_FIELDS = ['float_start', 'float_end', 'card_counted', 'meal_counted', 'cheque_counted', 'tips'] as const;
@@ -37,6 +46,8 @@ function toForm(g: Got): Form {
   const c = g.closing;
   const f = Object.fromEntries([...Z_FIELDS, ...OTHER_FIELDS].map((k) => [k, str(c?.[k] as number | null)])) as Record<NumField, string>;
   if ((c?.float_start ?? null) === null && g.previous_float !== null) f.float_start = str(g.previous_float);
+  // Le fond laissé pour demain : le fond habituel, réglé par le gérant.
+  if ((c?.float_end ?? null) === null && c?.status !== 'closed' && g.usual_float !== null && g.usual_float !== undefined) f.float_end = str(g.usual_float);
   return {
     ...f, z_number: c?.z_number ?? '', note: c?.note ?? '',
     counts: Object.fromEntries(Object.entries(c?.cash_counts ?? {}).map(([k, v]) => [k, String(v)])),
@@ -54,6 +65,7 @@ function toPayload(f: Form) {
 /**
  * Fermeture de caisse : le ticket Z, le comptage des espèces, le terminal CB, les écarts et la photo du Z.
  * Toute l'équipe ferme la caisse du jour (téléphone ou iPad) ; le gérant et l'accès « Caisse » voient l'historique et corrigent.
+ * Avec la caisse automatique (0035), Zelty donne le Z et Yavin le terminal : l'équipe ne compte que les espèces.
  */
 export default function Closing() {
   const can = useCan();
@@ -68,6 +80,8 @@ export default function Closing() {
       if (error) throw error;
       return data as Got;
     },
+    // Pendant une lecture de Zelty et Yavin, l'écran se met à jour tout seul.
+    refetchInterval: (q) => (autoPending(q.state.data?.auto) ? 2500 : false),
   });
 
   return (
@@ -101,10 +115,57 @@ function ClosingForm({ got }: { got: Got }) {
   const c = got.closing;
   const closed = c?.status === 'closed';
   const ro = !got.can_edit;
-  const k = useMemo(() => calc({ ...f, counts: f.counts }), [f]);
-  const gap = maxGap(k);
+  // Caisse automatique : Zelty remplace le Z recopié, Yavin le ticket du terminal.
+  const auto = got.auto;
+  const autoOn = !!auto?.configured;
+  const z = auto?.zelty ?? null;
+  const zk = z?.kinds ?? null;
+  const tpe = auto?.yavin ? tpeOf(auto) : (c?.tpe_total ?? null);
+  const pending = autoPending(auto);
+  const k = useMemo(() => calc({
+    ...f, counts: f.counts, tpe_total: tpe, z_meal_card: zk ? zk.meal_card : null,
+    ...(zk ? { z_cash: String(zk.cash), z_card: String(zk.card), z_meal: String(zk.meal_card + zk.meal_paper), z_cheque: String(zk.cheque) } : {}),
+  }), [f, tpe, zk]);
+  // Avec Zelty, seul l'écart d'espèces demande une explication (comme la base).
+  const gap = zk ? Math.abs(k.cashGap ?? 0) : maxGap(k);
+  const manualZ = !autoOn || (!z && !pending);
   const set = (key: keyof Form) => (e: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => setF((x) => ({ ...x, [key]: e.target.value }));
   const closingLists = (checklists.data ?? []).filter((l) => /fermeture/i.test(l.name));
+
+  // En ouvrant la fermeture du jour, la base demande une lecture de Zelty et Yavin.
+  useEffect(() => {
+    if (!autoOn || ro || closed) return;
+    void supabase.rpc('cash_sync_request', { p_day: got.day, p_force: false }).then(() => qc.invalidateQueries({ queryKey: ['caisse', 'jour'] }));
+  }, [autoOn, ro, closed, got.day, qc]);
+
+  /** Relit Zelty et Yavin et attend la réponse (30 secondes au plus). */
+  async function readNow(force: boolean) {
+    const { data, error } = await supabase.rpc('cash_sync_request', { p_day: got.day, p_force: force });
+    if (error) throw new Error(frError(error));
+    const r = data as { queued?: boolean; status?: string };
+    if (r.queued || r.status === 'queued' || r.status === 'running') {
+      await qc.invalidateQueries({ queryKey: ['caisse', 'jour'] });
+      for (let i = 0; i < 12; i++) {
+        await wait(2500);
+        const g = await supabase.rpc('cash_closing_get', { p_day: got.day });
+        const st = (g.data as Got | null)?.auto?.status;
+        if (st === 'done' || st === 'error') break;
+      }
+    }
+    await qc.invalidateQueries({ queryKey: ['caisse'] });
+  }
+
+  async function refresh() {
+    setBusy('read');
+    setErr('');
+    try {
+      await readNow(true);
+    } catch (x) {
+      setErr(x instanceof Error ? x.message : String(x));
+    } finally {
+      setBusy('');
+    }
+  }
 
   useEffect(() => {
     if (!c?.has_photo) return;
@@ -117,6 +178,13 @@ function ClosingForm({ got }: { got: Got }) {
   async function save(close: boolean) {
     setBusy(close ? 'close' : 'save');
     setErr('');
+    // Avant de clôturer, les derniers chiffres : une lecture de plus de 3 minutes est refaite.
+    const stale = auto?.age === null || auto?.age === undefined || auto.age > 180;
+    if (close && autoOn && !closed && stale) {
+      setBusy('closeread');
+      try { await readNow(true); } catch { /* la base dira s'il manque le Z */ }
+      setBusy('close');
+    }
     const { error } = await supabase.rpc('save_cash_closing', { p_day: got.day, p: toPayload(f), p_close: close });
     setBusy('');
     if (error) return setErr(frError(error));
@@ -220,8 +288,45 @@ function ClosingForm({ got }: { got: Got }) {
         </div>
       )}
 
-      <Section title="1. Le ticket Z (caisse Zelty)">
-        <p className="note">Imprime le Z de fin de journée et recopie ses totaux.</p>
+      {autoOn && (
+        <Section title="1. Les ventes, lues dans Zelty et Yavin"
+          right={!ro && <button type="button" className="link" disabled={!!busy || pending} onClick={() => void refresh()}>{busy === 'read' ? 'Lecture…' : 'Actualiser'}</button>}>
+          <div className="list" data-testid="caisse-auto" data-status={auto?.status ?? ''}>
+            {(pending || busy.endsWith('read')) && <div className="row"><Spinner /><span className="grow sub">Lecture de Zelty et Yavin…</span></div>}
+            {!pending && !busy.endsWith('read') && auto?.error && <p className="empty err" role="status">{autoError(auto.error)}</p>}
+            {z && zk && (
+              <>
+                <div className="row"><span className="grow t">CA TTC</span><span className="end num" data-auto="ca"><b>{eur(z.ca_ttc)}</b></span></div>
+                <div className="row">
+                  <span className="grow t">Additions</span>
+                  <span className="end num" data-auto="tickets">{plural(z.tickets, 'addition')}{z.covers ? ` · ${plural(z.covers, 'couvert')}` : ''}</span>
+                </div>
+                {PAY_KINDS.filter(([key]) => zk[key] !== 0).map(([key, label]) => (
+                  <div className="row" key={key} data-kind={key}><span className="grow t">{label}</span><span className="end num">{eur(zk[key])}</span></div>
+                ))}
+              </>
+            )}
+            {auto?.yavin && (
+              <div className="row" data-auto="yavin">
+                <span className="grow">
+                  <span className="t">Terminal CB (Yavin)</span>
+                  <span className="sub">{plural(auto.yavin.count, 'paiement')}{auto.yavin.gifts ? ` · pourboires ${eur(auto.yavin.gifts)}` : ''}{auto.yavin.refunds ? ` · remboursements ${eur(auto.yavin.refunds)}` : ''}</span>
+                </span>
+                <span className="end num">{eur(tpe)}</span>
+              </div>
+            )}
+            {!z && !auto?.yavin && !pending && !busy.endsWith('read') && !auto?.error && <p className="empty">Rien n'est encore lu pour ce jour : touche « Actualiser ».</p>}
+          </div>
+          {z && z.open_orders > 0 && (
+            <p className="note" data-testid="open-orders"><span className="pill warn">{plural(z.open_orders, 'addition')} encore ouverte{z.open_orders > 1 ? 's' : ''}</span> dans Zelty : encaisse-les avant de compter, puis touche « Actualiser ».</p>
+          )}
+          {z && z.covers === null && money('z_covers', 'Couverts', "Zelty ne les compte pas : indique-les si tu les connais.")}
+          {auto?.finished_at && !pending && <p className="note">Lu à {fmtTime(auto.finished_at)}. Rien à recopier : le CA, les paiements et le terminal arrivent tout seuls.</p>}
+        </Section>
+      )}
+
+      {manualZ && <Section title={autoOn ? 'Si Zelty ne répond pas : le ticket Z' : '1. Le ticket Z (caisse Zelty)'}>
+        <p className="note">{autoOn ? "Zelty n'a rien donné pour ce jour : recopie les totaux du Z pour clôturer quand même." : 'Imprime le Z de fin de journée et recopie ses totaux.'}</p>
         <div className="two">
           <Field label="N° du Z"><input className="in" id="z-number" value={f.z_number} onChange={set('z_number')} maxLength={40} readOnly={ro} /></Field>
           {money('z_total', 'CA TTC du jour')}
@@ -244,9 +349,9 @@ function ClosingForm({ got }: { got: Got }) {
         </Field>
         {busy === 'photo' && <Spinner />}
         {photo && <img className="poster" src={photo} alt="Photo du ticket Z" style={{ maxHeight: 320 }} />}
-      </Section>
+      </Section>}
 
-      <Section title="2. Les espèces">
+      <Section title={autoOn ? '2. Les espèces : la seule chose à compter' : '2. Les espèces'}>
         {money('float_start', 'Fond de caisse au départ', got.previous_float !== null ? `Laissé hier : ${eur(got.previous_float)}` : undefined)}
         <div className="field">
           <span>Comptage, billet par billet et pièce par pièce</span>
@@ -289,21 +394,23 @@ function ClosingForm({ got }: { got: Got }) {
         {money('float_end', 'Fond laissé pour demain', 'Le reste part en banque.')}
       </Section>
 
-      <Section title="3. Carte bancaire, titres-restaurant, chèques">
-        {money('card_counted', 'Total du terminal CB', 'Le ticket de fin de journée (télécollecte) du terminal.')}
-        <div className="two">
-          {money('meal_counted', 'Titres-restaurant comptés')}
-          {money('cheque_counted', 'Chèques comptés')}
-        </div>
-        {money('tips', 'Pourboires', 'Facultatif.')}
-      </Section>
+      {!autoOn && (
+        <Section title="3. Carte bancaire, titres-restaurant, chèques">
+          {money('card_counted', 'Total du terminal CB', 'Le ticket de fin de journée (télécollecte) du terminal.')}
+          <div className="two">
+            {money('meal_counted', 'Titres-restaurant comptés')}
+            {money('cheque_counted', 'Chèques comptés')}
+          </div>
+          {money('tips', 'Pourboires', 'Facultatif.')}
+        </Section>
+      )}
 
-      <Section title="4. Le bilan">
+      <Section title={autoOn ? '3. Le bilan' : '4. Le bilan'}>
         <div className="list">
           <div className="row"><span className="grow t">Espèces attendues</span><span className="end num">{eur(k.expected)}</span></div>
           <div className="row"><span className="grow t">Espèces comptées</span><span className="end num">{eur(k.counted)}</span></div>
           {gapPill(k.cashGap, 'Écart espèces')}
-          {gapPill(k.cardGap, 'Écart carte bancaire')}
+          {gapPill(k.cardGap, tpe !== null && zk ? 'Écart terminal Yavin' : 'Écart carte bancaire')}
           {gapPill(k.mealGap, 'Écart titres-restaurant')}
           {gapPill(k.chequeGap, 'Écart chèques')}
           <div className="row"><span className="grow t">Remise en banque</span><span className="end num" data-testid="bank-deposit"><b>{eur(k.deposit)}</b></span></div>
@@ -317,7 +424,7 @@ function ClosingForm({ got }: { got: Got }) {
       {!ro && (
         <div className="acts">
           <button type="button" className="btn" disabled={!!busy} onClick={() => void save(false)}>{busy === 'save' ? <Spinner /> : 'Enregistrer le brouillon'}</button>
-          <button type="button" className="btn pri" disabled={!!busy} onClick={() => void save(true)}>{busy === 'close' ? <Spinner /> : closed ? 'Enregistrer la correction' : 'Clôturer la caisse'}</button>
+          <button type="button" className="btn pri" disabled={!!busy} onClick={() => void save(true)}>{busy === 'close' || busy === 'closeread' ? <Spinner /> : closed ? 'Enregistrer la correction' : 'Clôturer la caisse'}</button>
         </div>
       )}
       {receipt && (
@@ -326,7 +433,9 @@ function ClosingForm({ got }: { got: Got }) {
           {!ro && <button type="button" className="btn no block" onClick={() => void removeReceipt(receipt.id)}>Retirer cette facture</button>}
         </Sheet>
       )}
-      <p className="note">Le brouillon se reprend sur n'importe quel appareil. À la clôture, la base vérifie le Z, le comptage et le terminal CB ; un écart de plus de {GAP_LIMIT} € demande une explication.</p>
+      <p className="note">{autoOn
+        ? `Le brouillon se reprend sur n'importe quel appareil. À la clôture, l'appli relit Zelty et Yavin ; un écart d'espèces de plus de ${GAP_LIMIT} € demande une explication. L'écart du terminal est signalé au gérant.`
+        : `Le brouillon se reprend sur n'importe quel appareil. À la clôture, la base vérifie le Z, le comptage et le terminal CB ; un écart de plus de ${GAP_LIMIT} € demande une explication.`}</p>
     </div>
   );
 }
