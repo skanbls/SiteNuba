@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import caisseSource from '../../supabase/functions/caisse/index.ts?raw';
-import { PAY_KINDS, autoError, kickDiagnosis, type AutoYavin, type AutoZelty, type KickCheck, type Kinds, type PayKind } from '../lib/cash';
+import { PAY_KINDS, autoError, kickBusy, kickDiagnosis, type AutoYavin, type AutoZelty, type KickCheck, type Kinds, type PayKind } from '../lib/cash';
 import { frError, supabase, url as projectUrl } from '../lib/supabase';
 import { dayKey, fmtDay, fmtTime } from '../lib/time';
 import { Field, Loading, Section, Sheet, Spinner, useToast } from './ui';
@@ -127,8 +127,9 @@ function CaisseAutoSheet({ status, onClose, onSaved }: { status: Status; onClose
   }
 
   /**
-   * Lit un jour passé et montre ce qui est arrivé. Un jour que la fonction n'a pas pris en 12 secondes, ou pas fini
-   * en 75 : la base relit la réponse de Supabase à son dernier appel (0037) et l'écran dit pourquoi.
+   * Lit un jour passé et montre ce qui est arrivé. Un jour pas encore pris au bout de 12 secondes : la base relit la
+   * réponse de Supabase à son dernier appel (0037). Si la fonction lit d'autres jours, on attend (90 secondes au plus) ;
+   * sinon l'écran dit pourquoi.
    */
   async function tryDay() {
     setBusy('test');
@@ -138,6 +139,7 @@ function CaisseAutoSheet({ status, onClose, onSaved }: { status: Status; onClose
     if (r.error) { setBusy(''); return setTestErr({ text: frError(r.error), detail: '' }); }
     const kicked = (r.data as { kicked?: boolean }).kicked;
     if (!(r.data as { configured?: boolean }).configured) { setBusy(''); return setTestErr({ text: 'Il manque encore une clé au coffre (étape 3).', detail: '' }); }
+    const check = () => supabase.rpc('cash_auto_check', { p_day: day });
     let got: Status['day'] = null;
     const t0 = Date.now();
     for (;;) {
@@ -146,10 +148,13 @@ function CaisseAutoSheet({ status, onClose, onSaved }: { status: Status; onClose
       got = (s.data as Status | null)?.day ?? null;
       if (got && (got.status === 'done' || got.status === 'error')) break;
       const waited = Date.now() - t0;
-      if ((got?.status !== 'running' && waited > 12_000) || waited > 75_000) break;
+      if (waited > 90_000) break;
+      if (got?.status === 'running' || waited < 12_000) continue;
+      const c = await check();
+      if (c.error || !kickBusy(c.data as KickCheck)) break;
     }
     if (!got || got.status === 'queued' || got.status === 'running') {
-      const c = await supabase.rpc('cash_auto_check', { p_day: day });
+      const c = await check();
       setBusy('');
       onSaved();
       if (c.error) {
@@ -191,7 +196,7 @@ function CaisseAutoSheet({ status, onClose, onSaved }: { status: Status; onClose
         <button type="button" className="btn pri" disabled={!!busy || !status.configured} onClick={() => void tryDay()}>{busy === 'test' ? <Spinner /> : 'Lire ce jour'}</button>
       </div>
       {!status.configured && <p className="note">Le bouton s'active quand au moins une clé est au coffre.</p>}
-      {busy === 'test' && <p className="note">Lecture en cours : Zelty répond une fois par seconde, cela peut prendre jusqu'à une minute.</p>}
+      {busy === 'test' && <p className="note">Lecture en cours : Zelty répond une fois par seconde, cela peut prendre une à deux minutes.</p>}
       {testErr && (
         <div className="list" data-testid="caisse-test-erreur">
           <p className="empty err" role="alert">{testErr.text}</p>

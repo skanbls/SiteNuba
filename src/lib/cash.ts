@@ -221,6 +221,12 @@ export interface KickCheck {
   sync: { status: string; tries: number; error: string } | null;
 }
 
+/** La fonction (dernier code) a répondu qu'elle lisait des jours : la file avance, il suffit d'attendre. */
+export const kickBusy = (c: KickCheck | null) => {
+  const r = c?.response;
+  return !!r && (r.status ?? 0) >= 200 && (r.status ?? 0) < 300 && (r.body ?? '').includes(CAISSE_VERSION) && /"started":\s*true/.test(r.body ?? '');
+};
+
 /** Pourquoi « Lire ce jour » n'a rien donné, dit simplement, avec le détail technique pour une capture d'écran. */
 export function kickDiagnosis(c: KickCheck | null): { text: string; detail: string } {
   const generic = 'La fonction « caisse » ne répond pas. Réessaie dans une minute ; si ça recommence, envoie une capture de cet écran.';
@@ -269,6 +275,9 @@ export function kickDiagnosis(c: KickCheck | null): { text: string; detail: stri
     }
     if (!body.includes(CAISSE_VERSION)) {
       return say(`La fonction répond, mais avec l'ancien code, qui ne sait pas utiliser la nouvelle clé « secret » de ton projet. ${repaste}`);
+    }
+    if (c.sync?.status === 'queued' && kickBusy(c)) {
+      return say('La fonction marche, mais elle lit d\'abord d\'autres jours en attente. Attends une à deux minutes, puis touche encore « Lire ce jour ».');
     }
   }
   return say(generic);

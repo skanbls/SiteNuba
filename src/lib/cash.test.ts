@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { VERSION } from '../../supabase/functions/caisse/index';
-import { CAISSE_VERSION, calc, cashStats, cashTotal, closingsCsv, kickDiagnosis, maxGap, num, type CashClosing, type KickCheck } from './cash';
+import { CAISSE_VERSION, calc, cashStats, cashTotal, closingsCsv, kickBusy, kickDiagnosis, maxGap, num, type CashClosing, type KickCheck } from './cash';
 
 const blank = { counts: {}, expenses: [], float_start: '', float_end: '', z_cash: '', z_card: '', z_meal: '', z_cheque: '', card_counted: '', meal_counted: '', cheque_counted: '' };
 
@@ -67,6 +67,12 @@ describe('pourquoi la fonction « caisse » ne répond pas', () => {
     expect(said(202, '{"ok":true,"started":true}').text).toMatch(/ancien code/);
     expect(said(202, `{"v":"${VERSION}","ok":true,"started":true,"jobs":1}`, { sync: { status: 'running', tries: 1, error: '' } }).text).toMatch(/pas finie/);
     expect(said(202, '{"ok":true,"started":true}', { sync: { status: 'running', tries: 1, error: '' } }).text).toMatch(/pas finie/);
+    const busy = said(202, `{"v":"${VERSION}","ok":true,"started":true,"jobs":3}`);
+    expect(busy.text).toMatch(/d'abord d'autres jours en attente/);
+    expect(busy.detail).toBe(`Réponse de Supabase : 202 · {"v":"${VERSION}","ok":true,"started":true,"jobs":3} · jour : queued, 0 essai`);
+    expect(kickBusy({ ...base, response: { status: 202, timed_out: false, error: null, body: `{"v":"${VERSION}","ok":true,"started":true}` } })).toBe(true);
+    expect(kickBusy({ ...base, response: { status: 200, timed_out: false, error: null, body: `{"v":"${VERSION}","ok":true,"jobs":0,"read":0}` } })).toBe(false);
+    expect(kickBusy({ ...base, response: { status: 401, timed_out: false, error: null, body: '{}' } })).toBe(false);
   });
 
   it('avant la réponse : pg_net, adresse, appel', () => {
