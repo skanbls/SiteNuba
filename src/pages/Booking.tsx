@@ -279,11 +279,19 @@ const REQUEST_ERROR: Record<string, string> = {
   guests: 'Indiquez le nombre de personnes.',
   too_many: 'Trop de demandes en même temps. Réessayez dans quelques minutes, ou appelez-nous.',
 };
+const GROUP_ERROR: Record<string, string> = {
+  ...REQUEST_ERROR,
+  guests: 'Indiquez le nombre de personnes (au moins 2).',
+  slot: "Cette heure n'est plus possible ce jour-là. Choisissez-en une autre.",
+  too_many: 'Vous avez déjà plusieurs demandes à venir avec ce numéro, ou trop de demandes arrivent en même temps. Appelez-nous.',
+};
 
-/** Demander une privatisation ou une prestation extérieure : page publique. */
+/** Un groupe ou un événement : une grande table (réservation à confirmer), une privatisation ou une prestation extérieure. Page publique. */
 export function EventRequest() {
-  const [kind, setKind] = useState('privatisation');
+  const [kind, setKind] = useState('groupe');
   const [day, setDay] = useState('');
+  const [slots, setSlots] = useState<string[] | null>(null);
+  const [slot, setSlot] = useState('');
   const [guests, setGuests] = useState('');
   const [name, setName] = useState('');
   const [company, setCompany] = useState('');
@@ -294,15 +302,47 @@ export function EventRequest() {
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState(false);
+  const [table, setTable] = useState<{ id: string; code: string; emailed: boolean } | null>(null);
+  const [nubaPhone, setNubaPhone] = useState('');
+  const group = kind === 'groupe';
 
   useEffect(() => {
-    document.title = 'Privatiser · La Nuba';
+    document.title = 'Groupes et événements · La Nuba';
+    void supabase.rpc('booking_info').then(({ data }) => setNubaPhone((data as BookingInfo | null)?.phone ?? ''));
   }, []);
+
+  // Une grande table : les heures d'ouverture du jour choisi.
+  useEffect(() => {
+    if (!group || !day) return;
+    let alive = true;
+    setSlots(null);
+    void supabase.rpc('group_slots', { p_day: day }).then(({ data, error }) => {
+      if (!alive) return;
+      if (error) setErr(unreachable);
+      const list = (data as string[] | null) ?? [];
+      setSlots(list);
+      setSlot((s) => (list.includes(s) ? s : ''));
+    });
+    return () => {
+      alive = false;
+    };
+  }, [group, day]);
 
   async function submit(e: FormEvent) {
     e.preventDefault();
+    if (group && !slot) return setErr("Choisissez l'heure d'arrivée.");
     setBusy(true);
     setErr('');
+    if (group) {
+      const { data, error } = await supabase.rpc('request_group_table', {
+        p_day: day, p_slot: slot, p_party: Number(guests), p_name: name, p_company: company, p_phone: phone, p_email: email, p_message: message, p_trap: trap,
+      });
+      setBusy(false);
+      if (error) return setErr(unreachable);
+      const r = data as { ok: boolean; id?: string; code?: string; emailed?: boolean; error?: string };
+      if (r.ok && r.id && r.code) return setTable({ id: r.id, code: r.code, emailed: !!r.emailed });
+      return setErr(GROUP_ERROR[r.error ?? ''] ?? "La demande n'a pas pu être envoyée.");
+    }
     const { data, error } = await supabase.rpc('request_private_event', {
       p_kind: kind, p_day: day, p_guests: Number(guests), p_name: name, p_company: company, p_phone: phone, p_email: email, p_message: message, p_trap: trap,
     });
@@ -311,6 +351,28 @@ export function EventRequest() {
     const r = data as { ok: boolean; error?: string };
     if (r.ok) return setDone(true);
     setErr(REQUEST_ERROR[r.error ?? ''] ?? "La demande n'a pas pu être envoyée.");
+  }
+
+  if (table) {
+    const link = `${appUrl()}#/reservation?r=${table.id}&c=${table.code}`;
+    return (
+      <div className="full">
+        <div className="card wide">
+          <BrandHead />
+          <div>
+            <h1>Demande envoyée</h1>
+            <p className="sub">L'équipe vous répond très vite.</p>
+          </div>
+          <div className="list">
+            <div className="row"><div className="grow"><span className="sub">Quand</span><span className="t">{longDay(day)} à {slot.replace(':', ' h ')}</span></div></div>
+            <div className="row"><div className="grow"><span className="sub">Pour</span><span className="t">{people(Number(guests))}, au nom de {name.trim()}</span></div></div>
+          </div>
+          <p>Pour un groupe, l'équipe confirme chaque table. Votre place vous est gardée en attendant {table.emailed ? 'et vous recevez sa réponse par e-mail.' : ': suivez sa réponse avec ce lien.'}</p>
+          <a className="btn" href={link}>Suivre ma demande</a>
+          <p className="note">{table.emailed ? 'Un e-mail part à votre adresse, avec ce lien.' : "Faites une capture d'écran de cette page ou enregistrez le lien."} Pour toute question, joignez-nous <Phone phone={nubaPhone} />.</p>
+        </div>
+      </div>
+    );
   }
 
   if (done)
@@ -333,31 +395,44 @@ export function EventRequest() {
       <form className="card wide" onSubmit={submit}>
         <BrandHead />
         <div>
-          <h1>Votre événement à la Nuba</h1>
-          <p className="sub">Dites-nous ce que vous imaginez : nous vous rappelons avec une proposition.</p>
+          <h1>Votre groupe ou votre événement à la Nuba</h1>
+          <p className="sub">{group ? "Une grande table pour votre groupe, sans privatiser la salle, qui reste ouverte à tous : l'équipe vous confirme la réservation." : 'Dites-nous ce que vous imaginez : nous vous rappelons avec une proposition.'}</p>
         </div>
         <Field label="Votre projet">
-          <select className="in" id="pe-kind" value={kind} onChange={(e) => setKind(e.target.value)}>
-            <option value="privatisation">Privatiser la Nuba (anniversaire, soirée, repas de groupe…)</option>
+          <select className="in" id="pe-kind" value={kind} onChange={(e) => { setKind(e.target.value); setErr(''); }}>
+            <option value="groupe">Une grande table pour un groupe</option>
+            <option value="privatisation">Privatiser toute la salle</option>
             <option value="exterieur">Une prestation chez vous (cocktail, traiteur, bar)</option>
           </select>
         </Field>
         <div className="two">
           <Field label="Date souhaitée"><input className="in" id="pe-day" type="date" value={day} min={dayKey(new Date())} onChange={(e) => setDay(e.target.value)} required /></Field>
-          <Field label="Nombre de personnes"><input className="in" id="pe-guests" type="number" inputMode="numeric" min={1} max={2000} value={guests} onChange={(e) => setGuests(e.target.value)} required /></Field>
+          <Field label="Nombre de personnes"><input className="in" id="pe-guests" type="number" inputMode="numeric" min={group ? 2 : 1} max={group ? 500 : 2000} value={guests} onChange={(e) => setGuests(e.target.value)} required /></Field>
         </div>
+        {group && day && (
+          <Field label="Heure d'arrivée">
+            {!slots ? <Spinner /> : slots.length === 0 ? (
+              <p className="note" id="pe-slot-none">Nous sommes fermés ce jour-là, ou il est trop tard pour réserver. Choisissez une autre date.</p>
+            ) : (
+              <select className="in" id="pe-slot" value={slot} onChange={(e) => setSlot(e.target.value)} required>
+                <option value="">Choisir l'heure</option>
+                {slots.map((t) => <option key={t} value={t}>{t.replace(':', ' h ')}</option>)}
+              </select>
+            )}
+          </Field>
+        )}
         <Field label="Nom"><input className="in" id="pe-name" value={name} onChange={(e) => setName(e.target.value)} autoComplete="name" required maxLength={80} /></Field>
         <Field label="Société ou association" hint="Facultatif."><input className="in" id="pe-company" value={company} onChange={(e) => setCompany(e.target.value)} autoComplete="organization" maxLength={100} /></Field>
         <div className="two">
           <Field label="Téléphone"><input className="in" id="pe-phone" type="tel" inputMode="tel" value={phone} onChange={(e) => setPhone(e.target.value)} autoComplete="tel" required maxLength={30} /></Field>
           <Field label="Adresse e-mail" hint="Facultative."><input className="in" id="pe-email" type="email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="email" maxLength={120} /></Field>
         </div>
-        <Field label="Votre message" hint="Occasion, horaires, budget, envies…"><textarea className="in" id="pe-message" value={message} onChange={(e) => setMessage(e.target.value)} maxLength={1000} /></Field>
+        <Field label="Votre message" hint={group ? 'Occasion, allergies, envies…' : 'Occasion, horaires, budget, envies…'}><textarea className="in" id="pe-message" value={message} onChange={(e) => setMessage(e.target.value)} maxLength={group ? 250 : 1000} /></Field>
         <div aria-hidden="true" style={{ position: 'absolute', left: -9999, width: 1, height: 1, overflow: 'hidden' }}>
           <label>Site web<input tabIndex={-1} autoComplete="off" value={trap} onChange={(e) => setTrap(e.target.value)} /></label>
         </div>
         {err && <p className="err" role="alert">{err}</p>}
-        <button className="btn pri block" disabled={busy}>{busy ? <Spinner /> : 'Envoyer ma demande'}</button>
+        <button className="btn pri block" disabled={busy}>{busy ? <Spinner /> : group ? 'Demander une table' : 'Envoyer ma demande'}</button>
         <p className="note">Vos coordonnées servent uniquement à répondre à cette demande. Seule l'équipe de la Nuba y a accès.</p>
       </form>
     </div>

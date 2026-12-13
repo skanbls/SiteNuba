@@ -169,7 +169,8 @@ const PARTS: Part[] = [
       <ol>
         <li>Les réservations du jour sont dans <b>Réservations</b>. Celles faites sur le site arrivent toutes seules.</li>
         <li>Un client réserve par téléphone ou sur place : touche <B>Réservation</B> et note son nom, l'heure, le nombre de personnes et son téléphone. Note aussi son e-mail s'il le donne : la case <b>Envoyer la confirmation par e-mail</b> lui envoie la confirmation, et il reçoit un rappel la veille.</li>
-        <li>Pour un groupe, une réservation faite en ligne peut arriver en <b>Demandes à valider</b>, en haut de l'écran. Touche <B>Accepter</B> : le client reçoit la confirmation. Ou <B>Refuser</B>, avec un petit mot pour lui.</li>
+        <li>Pour un groupe, une réservation faite en ligne peut arriver en <b>Demandes à valider</b>, en haut de l'écran : un petit groupe depuis la page de réservation, une grande table depuis la page « Groupes et événements ». Touche <B>Accepter</B> : le client reçoit la confirmation. Ou <B>Refuser</B>, avec un petit mot pour lui.</li>
+        <li>Pour placer les clients, touche <B>+ Table</B> sur la ligne de la réservation et écris le numéro (12, ou Terrasse 4). Touche la table notée pour la changer ou la retirer. Le client ne la voit pas.</li>
         <li>Quand les clients arrivent : <B>Arrivés</B>. S'ils ne viennent pas : <B>Absents</B>.</li>
       </ol>
     ),
@@ -184,6 +185,7 @@ const PARTS: Part[] = [
         <li>Les soirées, l'exposition et les rendez-vous de <b>Chaque semaine</b> viennent du fichier du site web : ils arrivent tout seuls et se modifient dans le fichier.</li>
         <li>Coche les choses à préparer au fur et à mesure.</li>
         <li>Un client te parle d'une privatisation : touche <B>Demande</B> pour la noter. Le gérant le rappelle.</li>
+        <li>Un groupe qui ne prend pas toute la salle n'est pas un événement : c'est une réservation. Si une demande de privatisation arrive pour une simple grande table, le gérant (ou le responsable des événements) ouvre l'événement et touche <B>Pas toute la salle ? En faire une réservation</B>.</li>
       </ol>
     ),
   },

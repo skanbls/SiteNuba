@@ -116,7 +116,7 @@ export default function Events() {
           {editor && (
             <>
               <button type="button" className="btn" onClick={() => void copyLink()}><Icon name="copy" />Copier le lien du formulaire de demande</button>
-              <p className="note">Ce lien se place sur le site web ou s'envoie à un client : sa demande de privatisation ou de prestation extérieure arrive ici, comme « demande ».</p>
+              <p className="note">Ce lien se place sur le site web ou s'envoie à un client : sa demande de privatisation ou de prestation extérieure arrive ici, comme « demande ». Une grande table pour un groupe, sans privatiser la salle, arrive dans Réservations, en demande à valider.</p>
             </>
           )}
         </>
@@ -144,6 +144,7 @@ function EventSheet({ event, editor, customers, sites, who, onClose }: { event: 
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
   const [confirm, setConfirm] = useState(false);
+  const [toRes, setToRes] = useState(false);
   const set = (k: keyof typeof f) => (e: { target: { value: string } }) => setF((s) => ({ ...s, [k]: e.target.value }));
   const customer = customers.find((c) => c.id === old?.customer_id);
   const tasks = [...(old?.event_tasks ?? [])].sort((a, b) => a.position - b.position);
@@ -166,6 +167,7 @@ function EventSheet({ event, editor, customers, sites, who, onClose }: { event: 
     void run(() => supabase.rpc('save_event', { p_id: old?.id ?? null, p: { ...f, amount: n(f.amount), deposit: n(f.deposit) } }), old ? 'Événement enregistré' : 'Événement créé', true);
   }
 
+  if (toRes && old) return <ToReservation event={old} email={customer?.email ?? ''} onClose={() => setToRes(false)} onDone={onClose} />;
   const site = fromSite(old);
   return (
     <Sheet title={old ? old.title : 'Nouvel événement'} onClose={onClose}>
@@ -252,6 +254,9 @@ function EventSheet({ event, editor, customers, sites, who, onClose }: { event: 
           {old?.amount != null && <p className="sub">Reste à encaisser : <b className="num">{euro(Math.max(0, old.amount - (old.deposit_paid ? old.deposit ?? 0 : 0)))}</b></p>}
           {err && <p className="err" role="alert">{err}</p>}
           <button className="btn pri block" disabled={busy}>{busy ? <Spinner /> : 'Enregistrer'}</button>
+          {old && !site && old.kind === 'privatisation' && (
+            <button type="button" className="btn block" id="evt-to-res" onClick={() => setToRes(true)}><Icon name="cal" />Pas toute la salle ? En faire une réservation</button>
+          )}
           {old && !site && (confirm ? (
             <div className="acts">
               <button type="button" className="btn" onClick={() => setConfirm(false)}>Garder</button>
@@ -261,6 +266,51 @@ function EventSheet({ event, editor, customers, sites, who, onClose }: { event: 
         </form>
       )}
       {!editor && err && <p className="err" role="alert">{err}</p>}
+    </Sheet>
+  );
+}
+
+/* ---------- Une privatisation qui ne prend pas toute la salle : une réservation ---------- */
+function ToReservation({ event, email, onClose, onDone }: { event: NubaEvent; email: string; onClose: () => void; onDone: () => void }) {
+  const toast = useToast();
+  const refresh = useRefresh();
+  const [slot, setSlot] = useState(hhmm(event.start_time) || '20:00');
+  const [party, setParty] = useState(event.guests != null ? String(event.guests) : '');
+  const [table, setTable] = useState('');
+  const [notify, setNotify] = useState(!!email && event.day >= dayKey(new Date()));
+  const [err, setErr] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  async function save(e: FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setErr('');
+    const { error } = await supabase.rpc('event_to_reservation', { p_event: event.id, p_slot: slot, p_party: Number(party), p_table: table, p_notify: notify });
+    setBusy(false);
+    if (error) return setErr(frError(error));
+    await refresh('events', 'tasks', 'reservations');
+    toast(notify ? 'Réservation faite, confirmation envoyée au client' : 'Réservation faite');
+    onDone();
+  }
+
+  return (
+    <Sheet title={`${event.title} : en faire une réservation`} onClose={onClose}>
+      <p className="note">Le groupe ne prend pas toute la salle : la demande devient une réservation confirmée, le {fromDayKey(event.day).toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' })}, et quitte les événements (avec sa préparation).</p>
+      <form className="form" onSubmit={save}>
+        <div className="two">
+          <Field label="Heure"><input className="in" id="evt-res-time" type="time" step={900} value={slot} onChange={(e) => setSlot(e.target.value)} required /></Field>
+          <Field label="Personnes"><input className="in" id="evt-res-party" inputMode="numeric" value={party} onChange={(e) => setParty(e.target.value)} required /></Field>
+        </div>
+        <Field label="Numéro de table" hint="Facultatif. Pour l'équipe : le client ne le voit pas."><input className="in" id="evt-res-table" value={table} onChange={(e) => setTable(e.target.value)} maxLength={30} /></Field>
+        {email && (
+          <label className="row" style={{ padding: 0, gap: 10 }}>
+            <input id="evt-res-mail" type="checkbox" checked={notify} onChange={(e) => setNotify(e.target.checked)} style={{ width: 22, height: 22 }} />
+            <span className="t">Envoyer la confirmation au client ({email})</span>
+          </label>
+        )}
+        {err && <p className="err" role="alert">{err}</p>}
+        <button className="btn pri block" disabled={busy}>{busy ? <Spinner /> : 'Faire la réservation'}</button>
+      </form>
     </Sheet>
   );
 }

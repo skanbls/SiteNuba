@@ -708,9 +708,76 @@ async function main() {
   await theo.locator('[data-res="Famille Roche"]').getByText('Famille Roche · 3 pers.').waitFor();
   step("une réservation prise au téléphone part avec sa confirmation par e-mail");
 
+  // Une grande table pour un groupe, sans privatiser la salle : une demande à valider dans Réservations, pas un événement.
+  await client.goto(APP + '#/privatiser');
+  await see(client, 'Votre groupe ou votre événement à la Nuba');
+  assert.equal(await client.inputValue('#pe-kind'), 'groupe', 'la grande table est proposée en premier');
+  await client.fill('#pe-day', bookDay);
+  await client.fill('#pe-guests', '14');
+  await client.selectOption('#pe-slot', '20:00');
+  await client.fill('#pe-name', 'Équipe Garnier');
+  await client.fill('#pe-company', 'Atelier Garnier');
+  await client.fill('#pe-phone', '06 33 44 55 66');
+  await client.fill('#pe-email', 'garnier@exemple.fr');
+  await client.fill('#pe-message', "Pot de fin d'année");
+  await noOverflow(client, 'demande de grande table');
+  await shot(client, '13q5-grande-table');
+  await client.getByRole('button', { name: 'Demander une table' }).click();
+  await see(client, 'Demande envoyée');
+  await see(client, '14 personnes, au nom de Équipe Garnier');
+  assert.match(await client.getByRole('link', { name: 'Suivre ma demande' }).getAttribute('href'), /#\/reservation\?r=[0-9a-f-]{36}&c=[0-9a-f]{20}$/);
+  await theo.goto(APP + '#/reservations');
+  await theo.reload();
+  const garnierAsk = theo.locator('#res-pending [data-ask="Équipe Garnier"]');
+  await garnierAsk.getByText('Équipe Garnier · 14 pers.').waitFor();
+  await garnierAsk.getByText(/Atelier Garnier · Pot de fin d'année/).waitFor();
+  await garnierAsk.getByRole('button', { name: 'Accepter' }).click();
+  await see(theo, 'Équipe Garnier : réservation confirmée');
+  await theo.goto(APP + '#/evenements');
+  await theo.getByRole('button', { name: 'Voir les passés' }).waitFor();
+  assert.equal(await theo.locator('[data-event*="Garnier"]').count(), 0, 'la grande table ne va pas dans les événements');
+  step("une grande table pour un groupe arrive dans Réservations, en demande à valider, pas dans Événements");
+
+  // Le numéro de table : Théo le note d'un geste depuis la liste, Hugo le change sur l'iPad.
+  await theo.goto(APP + '#/reservations');
+  await theo.fill('#res-day', bookDay);
+  const garnier = theo.locator('[data-res="Équipe Garnier"]');
+  await garnier.getByRole('button', { name: 'Noter la table de Équipe Garnier' }).click();
+  await theo.fill('#res-table-quick', '12');
+  await shot(theo, '13q6-numero-de-table');
+  await theo.getByRole('dialog').getByRole('button', { name: 'Enregistrer' }).click();
+  await see(theo, 'Équipe Garnier : Table 12');
+  await garnier.getByRole('button', { name: 'Table 12, pour Équipe Garnier : changer' }).waitFor();
+  await theo.locator('[data-res="Table Martin"]').getByRole('button', { name: 'Grande table, pour Table Martin : changer' }).waitFor();
+  await noOverflow(theo, 'réservations avec tables');
+  await shot(theo, '13q7-reservations-tables');
+  await ipad.getByRole('button', { name: "Utiliser l'appli sur cet appareil" }).click();
+  await ipad.getByRole('dialog').getByRole('button', { name: /Hugo/ }).click();
+  await ipad.fill('#pin-code', '2580');
+  await see(ipad, 'Bonjour Hugo');
+  await ipad.getByRole('link', { name: 'Réservations' }).first().click();
+  await ipad.fill('#res-day', bookDay);
+  await ipad.locator('[data-res="Équipe Garnier"]').getByRole('button', { name: 'Table 12, pour Équipe Garnier : changer' }).click();
+  await ipad.fill('#res-table-quick', '12 + 13');
+  await ipad.getByRole('dialog').getByRole('button', { name: 'Enregistrer' }).click();
+  await see(ipad, 'Équipe Garnier : 12 + 13');
+  await ipad.locator('[data-res="Famille Roche"]').getByRole('button', { name: 'Noter la table de Famille Roche' }).click();
+  await ipad.fill('#res-table-quick', '4');
+  await ipad.getByRole('dialog').getByRole('button', { name: 'Enregistrer' }).click();
+  await see(ipad, 'Famille Roche : Table 4');
+  await ipad.locator('[data-res="Famille Roche"]').getByRole('button', { name: 'Table 4, pour Famille Roche : changer' }).click();
+  await ipad.getByRole('button', { name: 'Retirer la table' }).click();
+  await see(ipad, 'Famille Roche : table retirée');
+  await ipad.locator('[data-res="Famille Roche"]').getByRole('button', { name: 'Noter la table de Famille Roche' }).waitFor();
+  await ipad.getByRole('button', { name: /Terminer/ }).click();
+  await see(ipad, 'Scanne ce code pour pointer');
+  step("le numéro de table se note d'un geste depuis la liste des réservations, sur le téléphone comme sur l'iPad");
+
   // 13 septies. Événements et fichier clients.
   await client.goto(APP + '#/privatiser');
-  await see(client, 'Votre événement à la Nuba');
+  await client.reload();
+  await see(client, 'Votre groupe ou votre événement à la Nuba');
+  await client.selectOption('#pe-kind', 'privatisation');
   const evtDay = await client.evaluate(() => { const d = new Date(Date.now() + 30 * 86400000); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; });
   await client.fill('#pe-day', evtDay);
   await client.fill('#pe-guests', '40');
@@ -780,6 +847,40 @@ async function main() {
   await theo.locator('[data-customer="Trio Django"]').waitFor();
   await noOverflow(theo, 'clients');
   step("l'équipe lit l'événement, coche la préparation et tient le fichier clients");
+
+  // Une privatisation qui ne prend pas toute la salle devient une réservation, avec sa table.
+  await client.goto(APP + '#/privatiser');
+  await client.reload();
+  await client.selectOption('#pe-kind', 'privatisation');
+  await client.fill('#pe-day', evtDay);
+  await client.fill('#pe-guests', '25');
+  await client.fill('#pe-name', 'Club Rando');
+  await client.fill('#pe-phone', '06 77 88 99 00');
+  await client.fill('#pe-email', 'rando@exemple.fr');
+  await client.fill('#pe-message', 'Repas après la sortie');
+  await client.getByRole('button', { name: 'Envoyer ma demande' }).click();
+  await see(client, 'Demande envoyée');
+  await boss.goto(APP + '#/evenements');
+  await boss.reload();
+  await boss.locator('[data-event="Privatisation, Club Rando"]').click();
+  await boss.getByRole('button', { name: 'Pas toute la salle ? En faire une réservation' }).click();
+  assert.equal(await boss.inputValue('#evt-res-party'), '25', 'le nombre de personnes de la demande');
+  await boss.fill('#evt-res-time', '20:30');
+  await boss.fill('#evt-res-table', '5');
+  assert.ok(await boss.locator('#evt-res-mail').isChecked(), 'la confirmation au client est proposée');
+  await noOverflow(boss, 'privatisation en réservation');
+  await shot(boss, '13s2-privatisation-en-reservation');
+  await boss.getByRole('button', { name: 'Faire la réservation' }).click();
+  await see(boss, 'Réservation faite, confirmation envoyée au client');
+  await boss.locator('[data-event="Anniversaire de Nadia"]').waitFor();
+  assert.equal(await boss.locator('[data-event="Privatisation, Club Rando"]').count(), 0, "la demande a quitté les événements");
+  await boss.goto(APP + '#/reservations');
+  await boss.fill('#res-day', evtDay);
+  const rando = boss.locator('[data-res="Club Rando"]');
+  await rando.getByText('Club Rando · 25 pers.').waitFor();
+  await rando.getByText(/Repas après la sortie/).waitFor();
+  await rando.getByRole('button', { name: 'Table 5, pour Club Rando : changer' }).waitFor();
+  step("une privatisation qui ne prend pas toute la salle devient une réservation confirmée, avec sa table, et quitte les événements");
 
   // 13 octies. Pilotage : fiches techniques, pannes et échéances, procédures.
   await boss.goto(APP + '#/fiches');

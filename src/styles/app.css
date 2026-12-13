@@ -148,6 +148,9 @@ button.row { width: 100%; background: none; border: 0; text-align: left; cursor:
 .chips::-webkit-scrollbar { display: none; }
 .chip { flex: none; min-height: 38px; padding: 0 14px; border-radius: 99px; border: 1px solid var(--line); background: var(--surface); font-weight: 500; font-size: 14px; cursor: pointer; display: inline-flex; align-items: center; gap: 7px; }
 .chip[aria-pressed='true'] { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
+/* Numéro de table d'une réservation : « + Table » à remplir, ou la table notée. */
+.chip.tbl { min-height: 34px; padding: 0 11px; font-size: 13px; max-width: 11em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-block; line-height: 32px; color: var(--ink-2); border-color: var(--line-strong); }
+.chip.tbl.set { background: var(--accent-soft); border-color: var(--accent-soft); color: var(--accent); font-weight: 700; }
 .seg { display: inline-flex; background: var(--sunken); border-radius: 99px; padding: 3px; flex: none; align-self: flex-start; }
 .seg button { border: 0; background: none; min-height: 32px; padding: 0 12px; border-radius: 99px; font-size: 13px; font-weight: 600; color: var(--ink-2); cursor: pointer; }
 .seg button[aria-pressed='true'] { background: var(--accent); color: var(--on-accent); box-shadow: 0 1px 2px rgb(0 0 0 / 0.14); }

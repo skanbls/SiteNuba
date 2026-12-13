@@ -12,6 +12,9 @@ const active = (r: Reservation) => r.status === 'confirmed' || r.status === 'sea
 const STATUS: Record<ReservationStatus, [string, string]> = {
   pending: ['warn', 'À valider'], confirmed: ['info', 'Attendus'], seated: ['ok', 'À table'], no_show: ['bad', 'Absents'], cancelled: ['', 'Annulée'], declined: ['', 'Refusée'],
 };
+/** Le numéro de table, pour l'équipe : « Table 12 », ou le libellé tel quel (« Terrasse 4 »). */
+const tableText = (label: string) => (/^\d+[a-z]?$/i.test(label.trim()) ? `Table ${label.trim()}` : label.trim());
+const seatable = (r: Reservation) => r.status === 'pending' || r.status === 'confirmed' || r.status === 'seated';
 const shortDay = (k: string) => fromDayKey(k).toLocaleDateString('fr-FR', { weekday: 'short', day: 'numeric', month: 'short' });
 
 /** Réservations de tables : celles des clients en ligne et celles saisies par l'équipe. */
@@ -28,6 +31,8 @@ export default function Reservations() {
   const pending = usePendingBookings(tasks.data?.day ?? today);
   const [edit, setEdit] = useState<Reservation | 'new' | null>(null);
   const [decide, setDecide] = useState<Reservation | null>(null);
+  const [tableFor, setTableFor] = useState<Reservation | null>(null);
+  const closeTable = useCallback(() => setTableFor(null), []);
   const [settings, setSettings] = useState(false);
   const [busy, setBusy] = useState('');
   const closeEdit = useCallback(() => setEdit(null), []);
@@ -108,9 +113,15 @@ export default function Reservations() {
                 {rows.map((r) => (
                   <div className="row wrap" key={r.id} data-res={r.name} style={active(r) ? undefined : { opacity: 0.65 }}>
                     <span className="t num" style={{ minWidth: 46 }}>{hhmm(r.slot)}</span>
+                    {seatable(r) && (
+                      <button type="button" className={'chip tbl' + (r.table_label ? ' set' : '')} data-table-of={r.name} onClick={() => setTableFor(r)}
+                        aria-label={r.table_label ? `${tableText(r.table_label)}, pour ${r.name} : changer` : `Noter la table de ${r.name}`}>
+                        {r.table_label ? tableText(r.table_label) : '+ Table'}
+                      </button>
+                    )}
                     <button type="button" className="grow" style={{ background: 'none', border: 0, padding: 0, textAlign: 'left', cursor: 'pointer' }} onClick={() => setEdit(r)} aria-label={`Modifier la réservation de ${r.name}`}>
                       <span className="t">{r.name} · {r.party} pers.</span>
-                      <span className="sub">{[r.table_label, SOURCE_LABEL[r.source], r.phone].filter(Boolean).join(' · ')}</span>
+                      <span className="sub">{[seatable(r) ? '' : r.table_label && tableText(r.table_label), SOURCE_LABEL[r.source], r.phone].filter(Boolean).join(' · ')}</span>
                       {r.note && <span className="sub">{r.note}</span>}
                     </button>
                     <div className="end">
@@ -139,7 +150,42 @@ export default function Reservations() {
       {edit && <ReservationSheet res={edit} day={shown} onClose={closeEdit} />}
       {settings && <BookingSettingsSheet onClose={closeSettings} />}
       {decide && <DeclineSheet res={decide} onClose={closeDecide} />}
+      {tableFor && <TableSheet res={tableFor} onClose={closeTable} />}
     </Layout>
+  );
+}
+
+/* ---------- Le numéro de table, en un geste (toute l'équipe, iPad compris) ---------- */
+function TableSheet({ res, onClose }: { res: Reservation; onClose: () => void }) {
+  const toast = useToast();
+  const refresh = useRefresh();
+  const [table, setTable] = useState(res.table_label);
+  const [err, setErr] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  async function save(label: string) {
+    setBusy(true);
+    setErr('');
+    const { error } = await supabase.rpc('set_reservation_table', { p_id: res.id, p_table: label });
+    setBusy(false);
+    if (error) return setErr(/set_reservation_table|schema cache/.test(error.message) ? 'Il manque la mise à jour 0038 de la base : demande au gérant de la coller dans Supabase.' : frError(error));
+    await refresh('reservations');
+    toast(label.trim() ? `${res.name} : ${tableText(label)}` : `${res.name} : table retirée`);
+    onClose();
+  }
+
+  return (
+    <Sheet title={`Table de ${res.name}`} onClose={onClose}>
+      <form className="form" onSubmit={(e) => { e.preventDefault(); void save(table); }}>
+        <p className="sub">{hhmm(res.slot)}, {res.party} personne{res.party > 1 ? 's' : ''}. Le client ne voit pas ce numéro.</p>
+        <Field label="Numéro de table" hint="Un numéro (12), ou un nom (Terrasse 4, 12 + 13).">
+          <input className="in" id="res-table-quick" value={table} onChange={(e) => setTable(e.target.value)} maxLength={30} autoFocus inputMode="text" enterKeyHint="done" />
+        </Field>
+        {err && <p className="err" role="alert">{err}</p>}
+        <button className="btn pri block" disabled={busy || !table.trim()}>{busy ? <Spinner /> : 'Enregistrer'}</button>
+        {res.table_label && <button type="button" className="btn no block" disabled={busy} onClick={() => void save('')}>Retirer la table</button>}
+      </form>
+    </Sheet>
   );
 }
 
@@ -234,7 +280,7 @@ function ReservationSheet({ res, day, onClose }: { res: Reservation | 'new'; day
         </div>
         <div className="two">
           <Field label="Nombre de personnes"><input className="in" id="res-party" type="number" inputMode="numeric" min={1} max={500} value={party} onChange={(e) => setParty(e.target.value)} required /></Field>
-          <Field label="Table" hint="Facultatif."><input className="in" id="res-table" value={table} onChange={(e) => setTable(e.target.value)} maxLength={30} /></Field>
+          <Field label="Numéro de table" hint="Facultatif. Pour l'équipe : le client ne le voit pas."><input className="in" id="res-table" value={table} onChange={(e) => setTable(e.target.value)} maxLength={30} /></Field>
         </div>
         <Field label="Nom du client"><input className="in" id="res-name" value={name} onChange={(e) => setName(e.target.value)} required maxLength={80} /></Field>
         <div className="two">

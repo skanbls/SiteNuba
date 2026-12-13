@@ -215,8 +215,8 @@ export default function Settings() {
                 <div className="end"><button type="button" className="btn sm" onClick={() => void copy(bookingLink, 'Lien de réservation copié')}><Icon name="copy" size={16} />Copier</button></div>
               </div>
               <div className="row wrap">
-                <div className="grow"><span className="t">Demander une privatisation</span><span className="sub">Groupes, soirées privées, prestations extérieures</span></div>
-                <div className="end"><button type="button" className="btn sm" onClick={() => void copy(eventLink, 'Lien de privatisation copié')}><Icon name="copy" size={16} />Copier</button></div>
+                <div className="grow"><span className="t">Groupes et événements</span><span className="sub">Grande table pour un groupe (arrive dans Réservations), privatisation de la salle, prestation extérieure (arrivent dans Événements)</span></div>
+                <div className="end"><button type="button" className="btn sm" onClick={() => void copy(eventLink, 'Lien des groupes et événements copié')}><Icon name="copy" size={16} />Copier</button></div>
               </div>
             </div>
             <p className="note">Le formulaire du site de la Nuba enregistre ses réservations directement ici. Ces liens servent aussi pour Instagram ou la fiche Google.</p>
