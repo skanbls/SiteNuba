@@ -56,7 +56,7 @@ describe('pourquoi la fonction « caisse » ne répond pas', () => {
   it('la marque du code suit celle de la fonction', () => expect(CAISSE_VERSION).toBe(VERSION));
 
   it('dit la cause selon la réponse de Supabase', () => {
-    expect(said(404, '{"code":"NOT_FOUND","message":"Requested function was not found"}').text).toMatch(/ne trouve pas de fonction nommée « caisse »/);
+    expect(said(404, '{"code":"NOT_FOUND","message":"Requested function was not found"}').text).toMatch(/ne trouve pas de fonction à l'adresse …\/functions\/v1\/caisse.*Delete function/);
     const jwt = said(401, '{"code":401,"message":"Missing authorization header"}');
     expect(jwt.text).toMatch(/Verify JWT with legacy secret/);
     expect(jwt.text).toMatch(/Enforce JWT verification/);

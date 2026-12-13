@@ -1110,7 +1110,7 @@ function PushAdmin() {
           <ol className="steps">
             <li>Touche <b>Copier le code</b> ci-dessous.</li>
             <li>Dans Supabase, ouvre <b>Edge Functions</b>, puis <b>Deploy a new function</b> et <b>Via Editor</b>.</li>
-            <li>Nomme-la <b>push</b> (en minuscules), remplace tout le contenu par le code copié, puis <b>Deploy function</b>.</li>
+            <li><b>Avant de déployer</b>, dans le champ du nom (en bas, à côté de Deploy function), remplace le nom proposé par <b>push</b>, en minuscules. Remplace tout le contenu par le code copié, puis <b>Deploy function</b>. L'adresse affichée sous le nom doit finir par <b>/functions/v1/push</b>.</li>
             <li>Dans les réglages de la fonction (onglet <b>Details</b>), coupe <b>Verify JWT with legacy secret</b> (ancien nom : <b>Enforce JWT verification</b>), puis <b>Save changes</b>. Après chaque <b>Deploy</b>, vérifie qu'il est resté coupé.</li>
             <li>Reviens ici et touche <b>Vérifier</b>. Aucune clé à recopier : elles sont créées toutes seules et gardées dans le coffre de Supabase.</li>
           </ol>

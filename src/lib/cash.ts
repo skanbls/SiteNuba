@@ -243,8 +243,9 @@ export function kickDiagnosis(c: KickCheck | null): { text: string; detail: stri
   const body = r.body ?? '';
   if (!status) return say(`L'appel n'est pas arrivé jusqu'à la fonction${r.error ? ` (${r.error.slice(0, 120)})` : ''}. Réessaie dans une minute.`);
   if (status === 404) {
-    return say('Supabase ne trouve pas de fonction nommée « caisse ». Dans Edge Functions, son nom doit être exactement caisse, en minuscules : '
-      + 'sinon, crée-la de nouveau avec ce nom (Deploy a new function, Via Editor).');
+    return say('Supabase ne trouve pas de fonction à l\'adresse …/functions/v1/caisse. Dans Edge Functions, ouvre ta fonction : l\'adresse sous son nom '
+      + 'doit finir par /functions/v1/caisse. Changer le nom après coup ne change pas l\'adresse : supprime-la (Settings, Delete function) et '
+      + 'crée-la de nouveau (Deploy a new function, Via Editor) en tapant caisse dans le champ du nom avant de déployer.');
   }
   if (status === 401 || status === 403) {
     return say(`Supabase bloque l'appel avant la fonction : le réglage ${JWT_SETTING} est encore actif. Ouvre la fonction « caisse », `

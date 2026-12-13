@@ -177,7 +177,7 @@ function CaisseAutoSheet({ status, onClose, onSaved }: { status: Status; onClose
         <li>Zelty : dans le back-office, <b>Configuration</b>, <b>Accès API</b>, crée une clé (ou demande-la à tech@zelty.fr).</li>
         <li>Yavin : sur my.yavin.com, onglet <b>API</b>, copie la clé de la société.</li>
         <li>Dans Supabase, ouvre Vault (dans Integrations, ou dans Project Settings). Ajoute deux secrets nommés exactement <b>zelty_api_key</b> et <b>yavin_api_key</b>, avec chaque clé comme valeur. Ne les colle nulle part ailleurs : ni ici, ni dans une conversation.</li>
-        <li>Touche <b>Copier le code</b>. Dans Supabase, <b>Edge Functions</b>, <b>Deploy a new function</b>, <b>Via Editor</b> : nomme-la <b>caisse</b> (en minuscules), remplace tout par le code copié, puis <b>Deploy function</b>.</li>
+        <li>Touche <b>Copier le code</b>. Dans Supabase, <b>Edge Functions</b>, <b>Deploy a new function</b>, <b>Via Editor</b>. <b>Avant de déployer</b>, dans le champ du nom (en bas, à côté de Deploy function), remplace le nom proposé (par exemple « dynamic-worker ») par <b>caisse</b>, en minuscules. Remplace tout le code par le code copié, puis <b>Deploy function</b>. L'adresse affichée sous le nom doit finir par <b>/functions/v1/caisse</b> : changer le nom après coup ne change pas l'adresse.</li>
         <li>Dans ses réglages (onglet <b>Details</b>), coupe <b>Verify JWT with legacy secret</b> (ancien nom : <b>Enforce JWT verification</b>), puis <b>Save changes</b>. Après chaque <b>Deploy</b>, vérifie qu'il est resté coupé.</li>
         <li>Choisis un jour passé et touche <b>Lire ce jour</b> : compare avec le Z et le ticket du terminal de ce jour-là.</li>
       </ol>
