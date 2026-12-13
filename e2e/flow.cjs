@@ -2149,6 +2149,12 @@ async function main() {
   await why.getByText('Réponse de Supabase : 401 · {"code":401,"message":"Missing authorization header"}', { exact: false }).waitFor();
   await why.scrollIntoViewIfNeeded();
   await why.screenshot({ path: `${SHOTS}/13zo-caisse-automatique-diagnostic.png` });
+  // Si le diagnostic lui-même échoue, l'écran montre l'erreur telle quelle (pour une capture), sans accuser la 0037.
+  psql(`revoke execute on function public.cash_auto_check(date) from authenticated`);
+  await boss.getByRole('button', { name: 'Lire ce jour' }).click();
+  await why.getByText("l'appli n'arrive pas à savoir pourquoi", { exact: false }).waitFor({ timeout: 30000 });
+  await why.getByText(/Erreur : 42501 · permission denied for function cash_auto_check/).waitFor();
+  psql(`grant execute on function public.cash_auto_check(date) to authenticated`);
   await boss.getByRole('button', { name: 'Fermer' }).click();
   psql(`delete from vault.decrypted_secrets where name in ('zelty_api_key', 'yavin_api_key'); delete from public.cash_sync where true;
         delete from net._http_response where true`);

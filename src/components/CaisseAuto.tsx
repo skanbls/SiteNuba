@@ -136,6 +136,7 @@ function CaisseAutoSheet({ status, onClose, onSaved }: { status: Status; onClose
     setTest(null);
     const r = await supabase.rpc('cash_sync_request', { p_day: day, p_force: true });
     if (r.error) { setBusy(''); return setTestErr({ text: frError(r.error), detail: '' }); }
+    const kicked = (r.data as { kicked?: boolean }).kicked;
     if (!(r.data as { configured?: boolean }).configured) { setBusy(''); return setTestErr({ text: 'Il manque encore une clé au coffre (étape 3).', detail: '' }); }
     let got: Status['day'] = null;
     const t0 = Date.now();
@@ -152,7 +153,12 @@ function CaisseAutoSheet({ status, onClose, onSaved }: { status: Status; onClose
       setBusy('');
       onSaved();
       if (c.error) {
-        return setTestErr({ text: "La fonction « caisse » ne répond pas. Pour savoir pourquoi, colle la mise à jour 0037 dans l'éditeur SQL de Supabase, puis réessaie.", detail: '' });
+        // L'erreur telle quelle, pour une capture : la 0037 n'est en cause que si la base ne connaît pas la fonction.
+        const raw = [c.error.code, c.error.message, c.error.details, c.error.hint].filter(Boolean).join(' · ').slice(0, 300);
+        const detail = [kicked === false ? "La base n'a pas pu appeler la fonction" : '', `Erreur : ${raw}`].filter(Boolean).join(' · ');
+        return setTestErr(/PGRST202|schema cache|Could not find the function|does not exist/i.test(raw)
+          ? { text: "La fonction « caisse » ne répond pas. Pour savoir pourquoi, colle la mise à jour 0037 dans l'éditeur SQL de Supabase, puis réessaie.", detail }
+          : { text: "La fonction « caisse » ne répond pas, et l'appli n'arrive pas à savoir pourquoi. Envoie une capture de cet écran.", detail });
       }
       return setTestErr(kickDiagnosis(c.data as KickCheck));
     }
