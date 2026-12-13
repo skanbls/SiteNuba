@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { calc, cashStats, cashTotal, closingsCsv, maxGap, num, type CashClosing } from './cash';
+import { VERSION } from '../../supabase/functions/caisse/index';
+import { CAISSE_VERSION, calc, cashStats, cashTotal, closingsCsv, kickDiagnosis, maxGap, num, type CashClosing, type KickCheck } from './cash';
 
 const blank = { counts: {}, expenses: [], float_start: '', float_end: '', z_cash: '', z_card: '', z_meal: '', z_cheque: '', card_counted: '', meal_counted: '', cheque_counted: '' };
 
@@ -43,5 +44,38 @@ describe('fermeture de caisse', () => {
     expect(row).toContain(';12;1/2;');   // dépenses, puis factures jointes
     expect(head).toContain(';CB (terminal);Terminal Yavin;Écart espèces;');
     expect(row).toContain(';Z recopié;Théo;');
+  });
+});
+
+describe('pourquoi la fonction « caisse » ne répond pas', () => {
+  const base: KickCheck = { net: true, function_url: 'https://p.supabase.co/functions/v1/caisse', kicked_at: '2026-12-12T10:00:00Z', response: null,
+    sync: { status: 'queued', tries: 0, error: '' } };
+  const said = (status: number | null, body = '', more: Partial<KickCheck> = {}) =>
+    kickDiagnosis({ ...base, response: { status, timed_out: false, error: null, body }, ...more });
+
+  it('la marque du code suit celle de la fonction', () => expect(CAISSE_VERSION).toBe(VERSION));
+
+  it('dit la cause selon la réponse de Supabase', () => {
+    expect(said(404, '{"code":"NOT_FOUND","message":"Requested function was not found"}').text).toMatch(/ne trouve pas de fonction nommée « caisse »/);
+    const jwt = said(401, '{"code":401,"message":"Missing authorization header"}');
+    expect(jwt.text).toMatch(/Verify JWT with legacy secret/);
+    expect(jwt.text).toMatch(/Enforce JWT verification/);
+    expect(jwt.detail).toBe('Réponse de Supabase : 401 · {"code":401,"message":"Missing authorization header"} · jour : queued, 0 essai');
+    expect(said(503, '{"code":"BOOT_ERROR","message":"Function failed to start"}').text).toMatch(/ne démarre pas.*Copier le code/);
+    expect(said(500, `{"v":"${VERSION}","ok":false,"error":"cash_sync_batch : 401 {\\"message\\":\\"Invalid API key\\"}"}`).text).toMatch(/refuse sa clé de service/);
+    expect(said(500, `{"v":"${VERSION}","ok":false,"error":"cash_sync_batch : 404 {\\"code\\":\\"PGRST202\\"}"}`).text).toMatch(/0035 puis la 0037/);
+    expect(said(202, '{"ok":true,"started":true}').text).toMatch(/ancien code/);
+    expect(said(202, `{"v":"${VERSION}","ok":true,"started":true,"jobs":1}`, { sync: { status: 'running', tries: 1, error: '' } }).text).toMatch(/pas finie/);
+    expect(said(202, '{"ok":true,"started":true}', { sync: { status: 'running', tries: 1, error: '' } }).text).toMatch(/pas finie/);
+  });
+
+  it('avant la réponse : pg_net, adresse, appel', () => {
+    expect(kickDiagnosis({ ...base, net: false }).text).toMatch(/pg_net/);
+    expect(kickDiagnosis({ ...base, function_url: '' }).text).toMatch(/adresse de la fonction/);
+    expect(kickDiagnosis({ ...base, kicked_at: null }).detail).toMatch(/^Fonction pas appelée/);
+    expect(kickDiagnosis(base).text).toMatch(/pas encore rendu/);
+    expect(kickDiagnosis({ ...base, response: { status: null, timed_out: true, error: 'Timeout', body: null } }).text).toMatch(/pas répondu à temps/);
+    expect(kickDiagnosis({ ...base, response: { status: null, timed_out: false, error: 'Couldn\'t resolve host', body: null } }).text).toMatch(/pas arrivé.*resolve host/);
+    expect(kickDiagnosis(null).text).toMatch(/ne répond pas/);
   });
 });

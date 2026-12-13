@@ -206,3 +206,69 @@ export function autoError(e: string): string {
   if (/cl[ée] refus[ée]e|401|403/i.test(e)) return `${who} refuse la clé d'accès : préviens le gérant (Administration, Caisse automatique).`;
   return `${who} n'a pas répondu (${e.replace(/^(Zelty|Yavin) : /, '')}). Réessaie avec « Actualiser » dans un instant.`;
 }
+
+/** Marque du dernier code de la fonction « caisse » (supabase/functions/caisse/index.ts, VERSION). */
+export const CAISSE_VERSION = 'caisse-2';
+/** Le réglage de Supabase à couper, sous ses deux noms (il a changé de nom dans le tableau de bord). */
+export const JWT_SETTING = '« Verify JWT with legacy secret » (ou « Enforce JWT verification »)';
+
+/** Le dernier appel de la fonction « caisse » et la réponse de Supabase (cash_auto_check, 0037). */
+export interface KickCheck {
+  net: boolean;
+  function_url: string;
+  kicked_at: string | null;
+  response: { status: number | null; timed_out: boolean | null; error: string | null; body: string | null } | null;
+  sync: { status: string; tries: number; error: string } | null;
+}
+
+/** Pourquoi « Lire ce jour » n'a rien donné, dit simplement, avec le détail technique pour une capture d'écran. */
+export function kickDiagnosis(c: KickCheck | null): { text: string; detail: string } {
+  const generic = 'La fonction « caisse » ne répond pas. Réessaie dans une minute ; si ça recommence, envoie une capture de cet écran.';
+  if (!c) return { text: generic, detail: '' };
+  const r = c.response;
+  const detail = [
+    r ? `Réponse de Supabase : ${r.status ?? '–'}${r.timed_out ? ' (délai dépassé)' : ''}` : c.kicked_at ? 'Pas encore de réponse de Supabase' : 'Fonction pas appelée',
+    r?.body ? r.body.replace(/\s+/g, ' ').slice(0, 160) : '',
+    r?.error ? r.error.slice(0, 120) : '',
+    c.sync ? `jour : ${c.sync.status}, ${c.sync.tries} essai${c.sync.tries > 1 ? 's' : ''}` : '',
+  ].filter(Boolean).join(' · ');
+  const say = (text: string) => ({ text, detail });
+  const repaste = 'Touche « Copier le code », remplace tout le code de la fonction « caisse » dans Supabase, touche « Deploy », puis réessaie.';
+  if (!c.net) return say("L'extension pg_net n'est pas activée : dans Supabase, Database, Extensions, active « pg_net », puis réessaie.");
+  if (!c.function_url) return say("L'adresse de la fonction n'est pas encore enregistrée : ferme cette fenêtre, recharge la page, puis réessaie.");
+  if (!c.kicked_at) return say("La base n'a pas pu appeler la fonction : vérifie que l'extension « pg_net » est activée (Database, Extensions), puis réessaie.");
+  if (!r) return say('Supabase n\'a pas encore rendu la réponse de la fonction. Réessaie dans une minute ; si ça recommence, envoie une capture de cet écran.');
+  if (r.timed_out) return say(`La fonction n'a pas répondu à temps. ${repaste}`);
+  const status = r.status ?? 0;
+  const body = r.body ?? '';
+  if (!status) return say(`L'appel n'est pas arrivé jusqu'à la fonction${r.error ? ` (${r.error.slice(0, 120)})` : ''}. Réessaie dans une minute.`);
+  if (status === 404) {
+    return say('Supabase ne trouve pas de fonction nommée « caisse ». Dans Edge Functions, son nom doit être exactement caisse, en minuscules : '
+      + 'sinon, crée-la de nouveau avec ce nom (Deploy a new function, Via Editor).');
+  }
+  if (status === 401 || status === 403) {
+    return say(`Supabase bloque l'appel avant la fonction : le réglage ${JWT_SETTING} est encore actif. Ouvre la fonction « caisse », `
+      + 'onglet Details, coupe ce réglage, enregistre (Save changes), puis réessaie. Après chaque « Deploy », vérifie qu\'il est resté coupé.');
+  }
+  const ours = body.includes(CAISSE_VERSION) || /cash_sync_(batch|done)/.test(body);
+  if (status >= 500 && ours) {
+    if (/cash_sync_\w+ : (401|403)|Invalid API key|legacy|aucune clé/i.test(body)) {
+      return say('La fonction ne peut pas lire la base : Supabase refuse sa clé de service. Dans Project Settings, API Keys, '
+        + 'vérifie qu\'une clé « secret » existe (sinon crée-la), puis réessaie.');
+    }
+    if (/PGRST202|Could not find the function|cash_sync_\w+ : 404/i.test(body)) {
+      return say('La base n\'a pas la mise à jour de la caisse automatique : colle la 0035 puis la 0037 dans l\'éditeur SQL de Supabase, puis réessaie.');
+    }
+    return say('La fonction a rencontré une erreur. Réessaie dans une minute ; si ça recommence, envoie une capture de cet écran.');
+  }
+  if (status >= 500) return say(`La fonction ne démarre pas. ${repaste}`);
+  if (status >= 200 && status < 300) {
+    if (c.sync?.status === 'running') {
+      return say('La lecture a commencé mais n\'est pas finie (Zelty répond lentement). Attends une minute, puis touche encore « Lire ce jour ».');
+    }
+    if (!body.includes(CAISSE_VERSION)) {
+      return say(`La fonction répond, mais avec l'ancien code, qui ne sait pas utiliser la nouvelle clé « secret » de ton projet. ${repaste}`);
+    }
+  }
+  return say(generic);
+}

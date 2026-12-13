@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { b64u, concat, encryptPayload, fromB64u, handler, makeVapidKeys, run, vapidHeader } from '../../supabase/functions/push/index';
+import { b64u, concat, encryptPayload, fromB64u, handler, keyHeaders, makeVapidKeys, run, serviceKeys, vapidHeader } from '../../supabase/functions/push/index';
 
 /* La fonction Edge « push » : ce que le téléphone reçoit doit se déchiffrer comme le ferait un navigateur. */
 const enc = new TextEncoder();
@@ -100,5 +100,20 @@ describe('fonction push', () => {
     expect(await again.json()).toEqual({ ok: true, public_key: db.keys!.public_key, sent: 0, failed: 0 });
     expect(db.calls).toEqual(['push_keys']);
     expect((await handler(new Request('https://f/push', { method: 'OPTIONS' }), { url: '', serviceKey: '' })).headers.get('Access-Control-Allow-Origin')).toBe('*');
+  });
+
+  it('prend la nouvelle clé « secret » d\'abord ; une clé refusée laisse essayer l\'ancienne', async () => {
+    const env: Record<string, string> = { SUPABASE_SECRET_KEYS: JSON.stringify({ default: 'sb_secret_x' }), SUPABASE_SERVICE_ROLE_KEY: 'eyJ.y' };
+    expect(serviceKeys((k) => env[k])).toEqual(['sb_secret_x', 'eyJ.y']);
+    expect(keyHeaders('sb_secret_x')).toEqual({ apikey: 'sb_secret_x' });
+    const seen: string[] = [];
+    const f = (async (_u: string | URL | Request, init?: RequestInit) => {
+      const h = init?.headers as Record<string, string>;
+      seen.push(h.apikey);
+      if (h.apikey !== 'eyJ.y') return new Response('{"message":"Invalid API key"}', { status: 401 });
+      return new Response(String(_u).endsWith('push_keys') ? JSON.stringify({ public_key: 'P', private_jwk: '{}', subject: 's' }) : '[]');
+    }) as typeof fetch;
+    expect(await run({ url: 'https://projet.supabase.co', serviceKey: ['sb_secret_x', 'eyJ.y'] }, f)).toEqual({ public_key: 'P', sent: 0, failed: 0 });
+    expect(seen).toEqual(['sb_secret_x', 'eyJ.y', 'eyJ.y']);
   });
 });

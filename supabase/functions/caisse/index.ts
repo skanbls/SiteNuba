@@ -2,11 +2,12 @@
 // (le terminal CB), pour la fermeture de caisse et l'onglet « Ventes du jour » du tableau de bord.
 //
 // À installer une seule fois dans Supabase : Edge Functions, « Deploy a new function », « Via Editor »,
-// nom « caisse », coller ce fichier en entier, Deploy ; puis, dans ses réglages, décocher
-// « Enforce JWT verification » (la base l'appelle sans jeton).
+// nom « caisse », coller ce fichier en entier, Deploy ; puis, dans ses réglages (Details), couper
+// « Verify JWT with legacy secret » (ancien nom : « Enforce JWT verification ») : la base l'appelle sans jeton.
+// Ce réglage peut se remettre seul après un Deploy : le vérifier à chaque fois.
 // Les clés de Zelty et de Yavin sont dans le coffre de la base (Vault) sous « zelty_api_key » et « yavin_api_key » :
 // la fonction les reçoit de la base avec le travail à faire. L'adresse du projet et sa clé de service sont
-// fournies par Supabase. Rien d'autre à recopier.
+// fournies par Supabase (la nouvelle clé « secret » d'abord, l'ancienne « service_role » sinon). Rien d'autre à recopier.
 //
 // Chaque appel lit les jours en attente dans `cash_sync` (3 au plus), puis rend compte à la base.
 // L'appeler sans raison ne fait rien d'autre : il n'y a rien à protéger.
@@ -296,24 +297,67 @@ export async function readYavin(job: Job, key: string, serials: string[], fetchF
   return { ...summarizeYavin(txs), diag: { transactions_read: txs.length, pages, transaction: shape(txs[0]) } };
 }
 
+// ---------- La clé de service --------------------------------------------------------------------
+/** Marque du code : la base la lit dans la réponse pour savoir si le dernier code est collé. */
+export const VERSION = 'caisse-2';
+
+/**
+ * Les clés de service que Supabase donne à la fonction : la nouvelle clé « secret » d'abord (SUPABASE_SECRET_KEYS,
+ * un dictionnaire JSON), l'ancienne « service_role » ensuite (désactivée dans certains projets).
+ */
+export function serviceKeys(get: (k: string) => string | undefined): string[] {
+  const out: string[] = [];
+  const add = (v: unknown) => { if (typeof v === 'string' && v.trim() && !out.includes(v.trim())) out.push(v.trim()); };
+  try {
+    const j = JSON.parse(get('SUPABASE_SECRET_KEYS') ?? '');
+    if (isObj(j)) { add(j.default); Object.values(j).forEach(add); }
+  } catch { /* pas de nouvelles clés */ }
+  add(get('SUPABASE_SECRET_KEY'));
+  add(get('SUPABASE_SERVICE_ROLE_KEY'));
+  return out;
+}
+
+/** Une clé « sb_… » se met seulement dans « apikey » ; l'ancienne clé (un jeton) aussi dans « Authorization ». */
+export const keyHeaders = (key: string): Record<string, string> =>
+  key.startsWith('sb_') ? { apikey: key } : { apikey: key, Authorization: `Bearer ${key}` };
+
+type Env = { url: string; serviceKey: string | string[] };
+type Rpc = (name: string, args?: Record<string, unknown>) => Promise<unknown>;
+
+/** Appelle une fonction de la base ; une clé refusée (401, 403) laisse essayer la suivante. */
+export function baseClient(env: Env, fetchFn: typeof fetch): Rpc {
+  const keys = (Array.isArray(env.serviceKey) ? env.serviceKey : [env.serviceKey]).filter(Boolean);
+  let k = 0;
+  return async (name, args = {}) => {
+    if (!keys.length) throw new Error(`${name} : aucune clé de service fournie par Supabase`);
+    for (;;) {
+      const r = await fetchFn(`${env.url.replace(/\/$/, '')}/rest/v1/rpc/${name}`, {
+        method: 'POST',
+        headers: { ...keyHeaders(keys[k]), 'Content-Type': 'application/json' },
+        body: JSON.stringify(args),
+      });
+      if ((r.status === 401 || r.status === 403) && k < keys.length - 1) { k++; continue; }
+      if (!r.ok) throw new Error(`${name} : ${r.status} ${(await r.text()).slice(0, 200)}`);
+      const t = await r.text();
+      return t ? JSON.parse(t) : null;
+    }
+  };
+}
+
 // ---------- Un appel ----------------------------------------------------------------------------
 interface Batch { jobs?: Job[]; zelty_key?: string | null; yavin_key?: string | null; serials?: string[] | null }
+interface Started { rpc: Rpc; batch: Batch; jobs: Job[] }
 
-/** Prend les jours à lire, lit Zelty et Yavin, rend compte à la base. Une source en panne n'empêche pas l'autre. */
-export async function run(env: { url: string; serviceKey: string }, fetchFn: typeof fetch = fetch,
-  sleep: Sleep = (ms) => new Promise((r) => setTimeout(r, ms))) {
-  const rpc = async (name: string, args: Record<string, unknown> = {}) => {
-    const r = await fetchFn(`${env.url.replace(/\/$/, '')}/rest/v1/rpc/${name}`, {
-      method: 'POST',
-      headers: { apikey: env.serviceKey, Authorization: `Bearer ${env.serviceKey}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify(args),
-    });
-    if (!r.ok) throw new Error(`${name} : ${r.status} ${(await r.text()).slice(0, 200)}`);
-    const t = await r.text();
-    return t ? JSON.parse(t) : null;
-  };
+/** Prend les jours à lire (rapide : la base répond tout de suite). Une erreur ici remonte dans la réponse. */
+export async function start(env: Env, fetchFn: typeof fetch = fetch): Promise<Started> {
+  const rpc = baseClient(env, fetchFn);
   const batch = (await rpc('cash_sync_batch', { p_limit: 3 }) ?? {}) as Batch;
-  const jobs = arr(batch.jobs) as Job[];
+  return { rpc, batch, jobs: arr(batch.jobs) as Job[] };
+}
+
+/** Lit Zelty et Yavin pour les jours pris, puis rend compte à la base. Une source en panne n'empêche pas l'autre. */
+export async function finish({ rpc, batch, jobs }: Started, fetchFn: typeof fetch = fetch,
+  sleep: Sleep = (ms) => new Promise((r) => setTimeout(r, ms))) {
   if (!jobs.length) return { jobs: 0, read: 0 };
   const get = batch.zelty_key ? zeltyClient(batch.zelty_key, fetchFn, sleep) : null;
   let methods: Method[] = [];
@@ -334,22 +378,33 @@ export async function run(env: { url: string; serviceKey: string }, fetchFn: typ
   return { jobs: jobs.length, read: results.filter((r) => r.zelty.ok || r.yavin.ok).length };
 }
 
+/** Un appel complet : prend les jours à lire, lit Zelty et Yavin, rend compte à la base. */
+export async function run(env: Env, fetchFn: typeof fetch = fetch, sleep?: Sleep) {
+  return finish(await start(env, fetchFn), fetchFn, sleep);
+}
+
 const cors = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
   'Access-Control-Allow-Methods': 'POST, GET, OPTIONS',
 };
 
-/** Avec `background` (Supabase), la réponse part tout de suite et la lecture continue : la base n'attend pas. */
-export async function handler(req: Request, env: { url: string; serviceKey: string }, fetchFn: typeof fetch = fetch,
+/**
+ * Avec `background` (Supabase), les jours à lire sont pris avant de répondre (une clé refusée se voit donc dans la
+ * réponse, que la base garde), puis la réponse part et la lecture continue : la base n'attend pas.
+ */
+export async function handler(req: Request, env: Env, fetchFn: typeof fetch = fetch,
   background?: (p: Promise<unknown>) => void, sleep?: Sleep): Promise<Response> {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: cors });
-  const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { ...cors, 'Content-Type': 'application/json' } });
-  if (background) {
-    background(run(env, fetchFn, sleep).catch(() => null));
-    return json({ ok: true, started: true }, 202);
-  }
+  const json = (body: Record<string, unknown>, status = 200) =>
+    new Response(JSON.stringify({ v: VERSION, ...body }), { status, headers: { ...cors, 'Content-Type': 'application/json' } });
   try {
+    if (background) {
+      const s = await start(env, fetchFn);
+      if (!s.jobs.length) return json({ ok: true, jobs: 0, read: 0 });
+      background(finish(s, fetchFn, sleep).catch(() => null));
+      return json({ ok: true, started: true, jobs: s.jobs.length }, 202);
+    }
     return json({ ok: true, ...(await run(env, fetchFn, sleep)) });
   } catch (e) {
     return json({ ok: false, error: errText(e) }, 500);
@@ -357,7 +412,8 @@ export async function handler(req: Request, env: { url: string; serviceKey: stri
 }
 
 if (typeof Deno !== 'undefined') {
-  const env = { url: Deno.env.get('SUPABASE_URL') ?? '', serviceKey: Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '' };
+  const D = Deno;
+  const env = { url: D.env.get('SUPABASE_URL') ?? '', serviceKey: serviceKeys((k) => D.env.get(k)) };
   const bg = typeof EdgeRuntime !== 'undefined' && typeof EdgeRuntime?.waitUntil === 'function' ? (p: Promise<unknown>) => EdgeRuntime!.waitUntil(p) : undefined;
-  Deno.serve((req) => handler(req, env, fetch, bg));
+  D.serve((req) => handler(req, env, fetch, bg));
 }

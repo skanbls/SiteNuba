@@ -1976,7 +1976,7 @@ async function main() {
   await boss.locator('[data-push-ready="non"]').waitFor();
   assert.equal(psql(`select function_url from public.push_config`), 'http://127.0.0.1:54321/functions/v1/push', "l'adresse de la fonction est apprise");
   await boss.getByTestId('push-admin').click();
-  await see(boss, 'Enforce JWT verification');
+  await see(boss, 'Verify JWT with legacy secret');
   await shot(boss, '13zm-notifications-installer');
   await boss.getByRole('button', { name: 'Fermer' }).click();
   // Ce que ferait la fonction à son premier appel : ses clés (inventées ici).
@@ -2136,9 +2136,23 @@ async function main() {
   assert.equal(await boss.locator('[data-method="Swile"] select').inputValue(), 'meal_card', 'Swile est un titre-restaurant par carte');
   assert.equal(await boss.inputValue('#caisse-float'), '150');
   await shot(boss, '13zo-caisse-automatique-reglages');
+  // « Lire ce jour » sans réponse de la fonction : l'écran dit pourquoi, d'après ce que Supabase a répondu à la base.
+  const lastKick = () => psql(`select coalesce(last_kick, 0) from public.cash_auto`);
+  const kick0 = lastKick();
+  await boss.getByRole('button', { name: 'Lire ce jour' }).click();
+  for (let i = 0; i < 40 && lastKick() === kick0; i++) await boss.waitForTimeout(250);
+  assert.notEqual(lastKick(), kick0, 'la base a noté son appel de la fonction');
+  psql(`insert into net._http_response (id, status_code, content, timed_out)
+        select last_kick, 401, '{"code":401,"message":"Missing authorization header"}', false from public.cash_auto`);
+  const why = boss.getByTestId('caisse-test-erreur');
+  await why.getByText(/bloque l.appel avant la fonction.*Verify JWT with legacy secret/).waitFor({ timeout: 30000 });
+  await why.getByText('Réponse de Supabase : 401 · {"code":401,"message":"Missing authorization header"}', { exact: false }).waitFor();
+  await why.scrollIntoViewIfNeeded();
+  await why.screenshot({ path: `${SHOTS}/13zo-caisse-automatique-diagnostic.png` });
   await boss.getByRole('button', { name: 'Fermer' }).click();
-  psql(`delete from vault.decrypted_secrets where name in ('zelty_api_key', 'yavin_api_key'); delete from public.cash_sync where true`);
-  step("caisse automatique : Zelty et Yavin donnent le CA, les paiements et le terminal ; Théo ne compte que les espèces, les écarts sont relevés");
+  psql(`delete from vault.decrypted_secrets where name in ('zelty_api_key', 'yavin_api_key'); delete from public.cash_sync where true;
+        delete from net._http_response where true`);
+  step("caisse automatique : Zelty et Yavin donnent le CA, les paiements et le terminal ; Théo ne compte que les espèces, les écarts sont relevés ; si la fonction ne répond pas, le gérant voit pourquoi");
 
   // 14. Le gérant désactive Théo : il perd l'accès.
   await boss.goto(APP + '#/equipe');

@@ -1,9 +1,11 @@
 // Fonction Edge « push » de Nuba Gestion : envoie les notifications de l'appli sur les téléphones (Web Push).
 //
 // À installer une seule fois dans Supabase : Edge Functions, « Deploy a new function », « Via Editor »,
-// nom « push », coller ce fichier en entier, Deploy ; puis, dans ses réglages, décocher
-// « Enforce JWT verification » (la clé publique de l'appli n'est pas un jeton JWT).
-// Aucune clé à recopier : l'adresse du projet et sa clé de service sont fournies par Supabase,
+// nom « push », coller ce fichier en entier, Deploy ; puis, dans ses réglages (Details), couper
+// « Verify JWT with legacy secret » (ancien nom : « Enforce JWT verification ») : la clé publique de l'appli
+// n'est pas un jeton JWT. Ce réglage peut se remettre seul après un Deploy : le vérifier à chaque fois.
+// Aucune clé à recopier : l'adresse du projet et sa clé de service sont fournies par Supabase (la nouvelle clé
+// « secret » d'abord, l'ancienne « service_role » sinon),
 // et les clés de signature (VAPID) sont créées au premier appel et gardées dans le coffre de la base.
 //
 // Chaque appel envoie ce qui attend dans la file `push_outbox` de la base, puis rend la clé publique.
@@ -104,16 +106,43 @@ export async function sendOne(item: PushItem, keys: PushKeys, fetchFn: typeof fe
   }
 }
 
+/**
+ * Les clés de service que Supabase donne à la fonction : la nouvelle clé « secret » d'abord (SUPABASE_SECRET_KEYS,
+ * un dictionnaire JSON), l'ancienne « service_role » ensuite (désactivée dans certains projets).
+ */
+export function serviceKeys(get: (k: string) => string | undefined): string[] {
+  const out: string[] = [];
+  const add = (v: unknown) => { if (typeof v === 'string' && v.trim() && !out.includes(v.trim())) out.push(v.trim()); };
+  try {
+    const j = JSON.parse(get('SUPABASE_SECRET_KEYS') ?? '');
+    if (j && typeof j === 'object' && !Array.isArray(j)) { add(j.default); Object.values(j).forEach(add); }
+  } catch { /* pas de nouvelles clés */ }
+  add(get('SUPABASE_SECRET_KEY'));
+  add(get('SUPABASE_SERVICE_ROLE_KEY'));
+  return out;
+}
+
+/** Une clé « sb_… » se met seulement dans « apikey » ; l'ancienne clé (un jeton) aussi dans « Authorization ». */
+export const keyHeaders = (key: string): Record<string, string> =>
+  key.startsWith('sb_') ? { apikey: key } : { apikey: key, Authorization: `Bearer ${key}` };
+
 /** Un appel : crée les clés s'il le faut, envoie la file, rend compte à la base. */
-export async function run(env: { url: string; serviceKey: string }, fetchFn: typeof fetch = fetch) {
+export async function run(env: { url: string; serviceKey: string | string[] }, fetchFn: typeof fetch = fetch) {
+  const svc = (Array.isArray(env.serviceKey) ? env.serviceKey : [env.serviceKey]).filter(Boolean);
+  let k = 0;
   const rpc = async (name: string, args: Record<string, unknown> = {}) => {
-    const r = await fetchFn(`${env.url.replace(/\/$/, '')}/rest/v1/rpc/${name}`, {
-      method: 'POST',
-      headers: { apikey: env.serviceKey, Authorization: `Bearer ${env.serviceKey}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify(args),
-    });
-    if (!r.ok) throw new Error(`${name} : ${r.status} ${(await r.text()).slice(0, 200)}`);
-    return r.json();
+    if (!svc.length) throw new Error(`${name} : aucune clé de service fournie par Supabase`);
+    for (;;) {
+      const r = await fetchFn(`${env.url.replace(/\/$/, '')}/rest/v1/rpc/${name}`, {
+        method: 'POST',
+        headers: { ...keyHeaders(svc[k]), 'Content-Type': 'application/json' },
+        body: JSON.stringify(args),
+      });
+      // Une clé refusée laisse essayer la suivante.
+      if ((r.status === 401 || r.status === 403) && k < svc.length - 1) { k++; continue; }
+      if (!r.ok) throw new Error(`${name} : ${r.status} ${(await r.text()).slice(0, 200)}`);
+      return r.json();
+    }
   };
   let keys = await rpc('push_keys') as PushKeys | null;
   if (!keys?.public_key || !keys.private_jwk) {
@@ -138,7 +167,7 @@ const cors = {
   'Access-Control-Allow-Methods': 'POST, GET, OPTIONS',
 };
 
-export async function handler(req: Request, env: { url: string; serviceKey: string }, fetchFn: typeof fetch = fetch): Promise<Response> {
+export async function handler(req: Request, env: { url: string; serviceKey: string | string[] }, fetchFn: typeof fetch = fetch): Promise<Response> {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: cors });
   try {
     const out = await run(env, fetchFn);
@@ -149,6 +178,7 @@ export async function handler(req: Request, env: { url: string; serviceKey: stri
 }
 
 if (typeof Deno !== 'undefined') {
-  const env = { url: Deno.env.get('SUPABASE_URL') ?? '', serviceKey: Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '' };
-  Deno.serve((req) => handler(req, env));
+  const D = Deno;
+  const env = { url: D.env.get('SUPABASE_URL') ?? '', serviceKey: serviceKeys((k) => D.env.get(k)) };
+  D.serve((req) => handler(req, env));
 }

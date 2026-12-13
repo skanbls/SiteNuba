@@ -1076,9 +1076,9 @@ function PushAdmin() {
     const detail = res instanceof Response ? await res.clone().json().then((j: { error?: string; message?: string }) => j.error || j.message || '', () => '') : '';
     toast(ok ? 'La fonction répond : les notifications sont prêtes.'
       : status === 404 ? "Supabase ne trouve pas de fonction nommée « push ». Dans Edge Functions, vérifie son nom exact (tout en minuscules) : sinon, crée-la à nouveau sous ce nom."
-      : status === 401 ? "La fonction existe, mais « Enforce JWT verification » est encore coché. Décoche-le dans ses réglages (Details), enregistre, puis réessaie."
+      : status === 401 ? "La fonction existe, mais « Verify JWT with legacy secret » (ancien nom : « Enforce JWT verification ») est encore actif. Coupe-le dans ses réglages (Details), touche Save changes, puis réessaie."
       : status >= 500 ? `La fonction existe mais s'arrête sur une erreur${detail ? ` : ${detail}` : ''}. As-tu bien collé la migration 0033 ?`
-      : "La fonction ne répond pas. Vérifie qu'elle s'appelle « push » et que « Enforce JWT verification » est décoché.", ok ? undefined : 'bad');
+      : "La fonction ne répond pas. Vérifie qu'elle s'appelle « push » et que « Verify JWT with legacy secret » (ancien nom : « Enforce JWT verification ») est coupé.", ok ? undefined : 'bad');
     if (ok) setOpen(false);
   }
   async function copy() {
@@ -1111,7 +1111,7 @@ function PushAdmin() {
             <li>Touche <b>Copier le code</b> ci-dessous.</li>
             <li>Dans Supabase, ouvre <b>Edge Functions</b>, puis <b>Deploy a new function</b> et <b>Via Editor</b>.</li>
             <li>Nomme-la <b>push</b> (en minuscules), remplace tout le contenu par le code copié, puis <b>Deploy function</b>.</li>
-            <li>Dans les réglages de la fonction (<b>Details</b>), décoche <b>Enforce JWT verification</b> et enregistre.</li>
+            <li>Dans les réglages de la fonction (onglet <b>Details</b>), coupe <b>Verify JWT with legacy secret</b> (ancien nom : <b>Enforce JWT verification</b>), puis <b>Save changes</b>. Après chaque <b>Deploy</b>, vérifie qu'il est resté coupé.</li>
             <li>Reviens ici et touche <b>Vérifier</b>. Aucune clé à recopier : elles sont créées toutes seules et gardées dans le coffre de Supabase.</li>
           </ol>
           <div className="acts">

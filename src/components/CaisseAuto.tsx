@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import caisseSource from '../../supabase/functions/caisse/index.ts?raw';
-import { PAY_KINDS, autoError, type AutoYavin, type AutoZelty, type Kinds, type PayKind } from '../lib/cash';
+import { PAY_KINDS, autoError, kickDiagnosis, type AutoYavin, type AutoZelty, type KickCheck, type Kinds, type PayKind } from '../lib/cash';
 import { frError, supabase, url as projectUrl } from '../lib/supabase';
 import { dayKey, fmtDay, fmtTime } from '../lib/time';
 import { Field, Loading, Section, Sheet, Spinner, useToast } from './ui';
@@ -102,6 +102,7 @@ function CaisseAutoSheet({ status, onClose, onSaved }: { status: Status; onClose
   const [test, setTest] = useState<Status['day']>(null);
   const [busy, setBusy] = useState('');
   const [err, setErr] = useState('');
+  const [testErr, setTestErr] = useState<{ text: string; detail: string } | null>(null);
 
   async function copy() {
     try {
@@ -125,26 +126,38 @@ function CaisseAutoSheet({ status, onClose, onSaved }: { status: Status; onClose
     onClose();
   }
 
-  /** Lit un jour passé et montre ce qui est arrivé (30 secondes au plus). */
+  /**
+   * Lit un jour passé et montre ce qui est arrivé. Un jour que la fonction n'a pas pris en 12 secondes, ou pas fini
+   * en 75 : la base relit la réponse de Supabase à son dernier appel (0037) et l'écran dit pourquoi.
+   */
   async function tryDay() {
     setBusy('test');
-    setErr('');
+    setTestErr(null);
     setTest(null);
     const r = await supabase.rpc('cash_sync_request', { p_day: day, p_force: true });
-    if (r.error) { setBusy(''); return setErr(frError(r.error)); }
-    if (!(r.data as { configured?: boolean }).configured) { setBusy(''); return setErr('Il manque encore une clé au coffre (étape 3).'); }
+    if (r.error) { setBusy(''); return setTestErr({ text: frError(r.error), detail: '' }); }
+    if (!(r.data as { configured?: boolean }).configured) { setBusy(''); return setTestErr({ text: 'Il manque encore une clé au coffre (étape 3).', detail: '' }); }
     let got: Status['day'] = null;
-    for (let i = 0; i < 14; i++) {
+    const t0 = Date.now();
+    for (;;) {
       await new Promise((ok) => setTimeout(ok, 2500));
       const s = await supabase.rpc('cash_auto_status', { p_day: day });
       got = (s.data as Status | null)?.day ?? null;
       if (got && (got.status === 'done' || got.status === 'error')) break;
+      const waited = Date.now() - t0;
+      if ((got?.status !== 'running' && waited > 12_000) || waited > 75_000) break;
+    }
+    if (!got || got.status === 'queued' || got.status === 'running') {
+      const c = await supabase.rpc('cash_auto_check', { p_day: day });
+      setBusy('');
+      onSaved();
+      if (c.error) {
+        return setTestErr({ text: "La fonction « caisse » ne répond pas. Pour savoir pourquoi, colle la mise à jour 0037 dans l'éditeur SQL de Supabase, puis réessaie.", detail: '' });
+      }
+      return setTestErr(kickDiagnosis(c.data as KickCheck));
     }
     setBusy('');
     onSaved();
-    if (!got || got.status === 'queued' || got.status === 'running') {
-      return setErr("La fonction « caisse » ne répond pas. Vérifie qu'elle s'appelle bien « caisse » et que « Enforce JWT verification » est décoché.");
-    }
     setTest(got);
   }
 
@@ -159,7 +172,7 @@ function CaisseAutoSheet({ status, onClose, onSaved }: { status: Status; onClose
         <li>Yavin : sur my.yavin.com, onglet <b>API</b>, copie la clé de la société.</li>
         <li>Dans Supabase, ouvre Vault (dans Integrations, ou dans Project Settings). Ajoute deux secrets nommés exactement <b>zelty_api_key</b> et <b>yavin_api_key</b>, avec chaque clé comme valeur. Ne les colle nulle part ailleurs : ni ici, ni dans une conversation.</li>
         <li>Touche <b>Copier le code</b>. Dans Supabase, <b>Edge Functions</b>, <b>Deploy a new function</b>, <b>Via Editor</b> : nomme-la <b>caisse</b> (en minuscules), remplace tout par le code copié, puis <b>Deploy function</b>.</li>
-        <li>Dans ses réglages (<b>Details</b>), décoche <b>Enforce JWT verification</b> et enregistre.</li>
+        <li>Dans ses réglages (onglet <b>Details</b>), coupe <b>Verify JWT with legacy secret</b> (ancien nom : <b>Enforce JWT verification</b>), puis <b>Save changes</b>. Après chaque <b>Deploy</b>, vérifie qu'il est resté coupé.</li>
         <li>Choisis un jour passé et touche <b>Lire ce jour</b> : compare avec le Z et le ticket du terminal de ce jour-là.</li>
       </ol>
       <div className="acts">
@@ -172,6 +185,13 @@ function CaisseAutoSheet({ status, onClose, onSaved }: { status: Status; onClose
         <button type="button" className="btn pri" disabled={!!busy || !status.configured} onClick={() => void tryDay()}>{busy === 'test' ? <Spinner /> : 'Lire ce jour'}</button>
       </div>
       {!status.configured && <p className="note">Le bouton s'active quand au moins une clé est au coffre.</p>}
+      {busy === 'test' && <p className="note">Lecture en cours : Zelty répond une fois par seconde, cela peut prendre jusqu'à une minute.</p>}
+      {testErr && (
+        <div className="list" data-testid="caisse-test-erreur">
+          <p className="empty err" role="alert">{testErr.text}</p>
+          {testErr.detail && <p className="note" style={{ wordBreak: 'break-word', padding: '0 14px 10px' }}><small>{testErr.detail}</small></p>}
+        </div>
+      )}
       {test && (
         <div className="list" data-testid="caisse-test">
           {test.error && <p className="empty err">{autoError(test.error)}</p>}

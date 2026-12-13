@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
-  YAVIN, ZELTY, addDays, guessKind, handler, parisLocal, run, shape, summarizeYavin, summarizeZelty, type Job,
+  VERSION, YAVIN, ZELTY, addDays, baseClient, guessKind, handler, keyHeaders, parisLocal, run, serviceKeys, shape, summarizeYavin,
+  summarizeZelty, type Job,
 } from '../../supabase/functions/caisse/index';
 
 /* La fonction Edge « caisse » : lecture de Zelty et de Yavin, sans réseau (faux services). Montants et clés inventés. */
@@ -185,6 +186,59 @@ describe('un appel de la fonction', () => {
     expect(f.done).toHaveLength(1);
     const plain = await handler(new Request('https://x/functions/v1/caisse', { method: 'POST', body: '{}' }), { url: BASE, serviceKey: 'service' },
       fakes({ jobs: [] }).fetchFn, undefined, f.sleep);
-    expect(await plain.json()).toEqual({ ok: true, jobs: 0, read: 0 });
+    expect(await plain.json()).toEqual({ v: VERSION, ok: true, jobs: 0, read: 0 });
+  });
+});
+
+describe('la clé de service', () => {
+  it('prend la nouvelle clé « secret » d\'abord, l\'ancienne ensuite, sans doublon', () => {
+    const env: Record<string, string> = {
+      SUPABASE_SECRET_KEYS: JSON.stringify({ autre: 'sb_secret_autre', default: 'sb_secret_defaut' }),
+      SUPABASE_SERVICE_ROLE_KEY: 'eyJ.ancienne.cle',
+    };
+    expect(serviceKeys((k) => env[k])).toEqual(['sb_secret_defaut', 'sb_secret_autre', 'eyJ.ancienne.cle']);
+    expect(serviceKeys((k) => ({ SUPABASE_SECRET_KEYS: 'pas du json', SUPABASE_SERVICE_ROLE_KEY: 'eyJ.x' } as Record<string, string>)[k])).toEqual(['eyJ.x']);
+    expect(serviceKeys(() => undefined)).toEqual([]);
+  });
+
+  it('une clé « sb_ » va seulement dans « apikey », l\'ancienne aussi dans « Authorization »', () => {
+    expect(keyHeaders('sb_secret_x')).toEqual({ apikey: 'sb_secret_x' });
+    expect(keyHeaders('eyJ.x')).toEqual({ apikey: 'eyJ.x', Authorization: 'Bearer eyJ.x' });
+  });
+
+  /** Une base qui n'accepte que la clé donnée. */
+  const base = (good: string) => {
+    const seen: string[] = [];
+    const fetchFn = (async (_u: RequestInfo | URL, init?: RequestInit) => {
+      const h = init?.headers as Record<string, string>;
+      seen.push(h.apikey);
+      if (h.apikey !== good) return new Response(JSON.stringify({ message: 'Invalid API key' }), { status: 401 });
+      return new Response(JSON.stringify({ jobs: [] }), { status: 200 });
+    }) as typeof fetch;
+    return { seen, fetchFn };
+  };
+
+  it('une clé refusée laisse essayer la suivante, puis garde celle qui marche', async () => {
+    const b = base('eyJ.ancienne.cle');
+    const rpc = baseClient({ url: BASE, serviceKey: ['sb_secret_desactivee', 'eyJ.ancienne.cle'] }, b.fetchFn);
+    expect(await rpc('cash_sync_batch')).toEqual({ jobs: [] });
+    expect(await rpc('cash_sync_batch')).toEqual({ jobs: [] });
+    expect(b.seen).toEqual(['sb_secret_desactivee', 'eyJ.ancienne.cle', 'eyJ.ancienne.cle']);
+  });
+
+  it('sur Supabase, une clé refusée se voit dans la réponse (que la base garde), sans jamais la montrer', async () => {
+    const b = base('la-bonne');
+    let started = false;
+    const res = await handler(new Request('https://x/functions/v1/caisse', { method: 'POST', body: '{}' }),
+      { url: BASE, serviceKey: ['sb_secret_refusee'] }, b.fetchFn, () => { started = true; });
+    expect(res.status).toBe(500);
+    const body = await res.json() as { v: string; ok: boolean; error: string };
+    expect(body).toMatchObject({ v: VERSION, ok: false });
+    expect(body.error).toMatch(/^cash_sync_batch : 401 .*Invalid API key/);
+    expect(JSON.stringify(body)).not.toMatch(/sb_secret_refusee/);
+    expect(started).toBe(false);
+    const none = await handler(new Request('https://x/functions/v1/caisse', { method: 'POST', body: '{}' }),
+      { url: BASE, serviceKey: [] }, b.fetchFn, () => { started = true; });
+    expect(((await none.json()) as { error: string }).error).toMatch(/aucune clé de service/);
   });
 });
