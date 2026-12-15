@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { lineFlags, linesTotal, prodKey, searchProducts, type DeliveryLine } from './deliveries';
+import { lineFlags, linesTotal, prodKey, scanErrorText, searchProducts, type DeliveryLine } from './deliveries';
 
 const line = (o: Partial<DeliveryLine>): DeliveryLine => ({ label: '', product_id: 'p1', merc_key: null, quantity: 1, unit: '', unit_price: null, lot: '', use_by: null, ordered: null, skip: false, source: 'scan', ...o });
 
@@ -27,5 +27,13 @@ describe('réception des livraisons', () => {
     expect(searchProducts(list, 'creme').map((p) => p.name)).toEqual(['Crème liquide']);
     expect(searchProducts(list, 'butter').map((p) => p.name)).toEqual(['Courge butternut']);
     expect(searchProducts(list, '')).toHaveLength(3);
+  });
+  it('explique en français les refus connus de la lecture', () => {
+    const ws = "Lecture refusée (400) : This API key is not scoped to a workspace, so this request must include the anthropic-workspace-id header with the ID of the workspace to use. Add the header, or use an API key that is scoped to a wor";
+    expect(scanErrorText(ws)).toMatch(/aucun espace de travail/);
+    expect(scanErrorText(ws)).toMatch(/anthropic_api_key/);
+    expect(scanErrorText('Lecture refusée (400) : Your credit balance is too low to access the Anthropic API.')).toMatch(/Plus de crédit/);
+    expect(scanErrorText('Le service de lecture est occupé : réessaie dans une minute.')).toBe('Le service de lecture est occupé : réessaie dans une minute.');
+    expect(scanErrorText(null)).toBe('');
   });
 });

@@ -5,7 +5,7 @@ import { Icon } from '../components/Icon';
 import { ProductPicker, type Picked } from '../components/ProductPicker';
 import { Field, Layout, Loading, Section, Sheet, Spinner, useToast } from '../components/ui';
 import { useDeliveries, useMercProducts, useOrders, useProducts, useSuppliers } from '../lib/data';
-import { fmtQty, lineFlags, lineName, linesTotal, lineUnit, type Delivery, type DeliveryLine, type MercProduct } from '../lib/deliveries';
+import { fmtQty, lineFlags, lineName, linesTotal, lineUnit, scanErrorText, type Delivery, type DeliveryLine, type MercProduct } from '../lib/deliveries';
 import type { Product } from '../lib/types';
 import { resizePhoto } from '../lib/process';
 import { frError, supabase } from '../lib/supabase';
@@ -340,7 +340,7 @@ function DeliveryView({ id, onBack }: { id: string; onBack: () => void }) {
           )}
         </div>
         {d.scan_status === 'pending' && <p className="note" data-scan="pending"><Spinner /> Lecture du bon en cours… (de 10 à 40 secondes)</p>}
-        {d.scan_status === 'error' && <p className="err" data-scan="error">{d.scan_error}</p>}
+        {d.scan_status === 'error' && <p className="err" data-scan="error">{scanErrorText(d.scan_error)}</p>}
         {d.scan_status === 'done' && <p className="note" data-scan="done">Bon lu : vérifie chaque ligne avant de valider.{d.scan_note ? ` Remarque : ${d.scan_note}` : ''}</p>}
         {notice && <p className="note" data-scan="unavailable">{notice}</p>}
         {!notice && draft && d.pages > 0 && d.scan_status === 'none' && <p className="note">Le bon n'a pas encore été lu : touche « Lire le bon », ou ajoute les produits livrés à la main.</p>}

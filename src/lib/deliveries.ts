@@ -93,3 +93,15 @@ export function searchProducts<T extends { name: string; label?: string; categor
   if (!words.length) return list.slice(0, max);
   return list.filter((p) => { const k = prodKey(`${p.name} ${p.label ?? ''} ${p.category ?? ''}`); return words.every((w) => k.includes(w)); }).slice(0, max);
 }
+
+/** Message de lecture du bon : les refus d'Anthropic arrivent en anglais ; ceux qu'on reconnaît sont expliqués en français. */
+export function scanErrorText(err: string | null | undefined): string {
+  const e = err ?? '';
+  if (/not scoped to a workspace|anthropic-workspace-id/i.test(e)) {
+    return "Anthropic refuse la clé : elle n'est rattachée à aucun espace de travail. Le gérant doit créer sur console.anthropic.com une clé dans un espace de travail (« Default » convient), puis la mettre à la place de anthropic_api_key dans le coffre de Supabase. Ensuite, touche « Relire le bon ».";
+  }
+  if (/credit balance is too low/i.test(e)) {
+    return "Plus de crédit chez Anthropic : le gérant doit en ajouter sur console.anthropic.com (Billing). Ensuite, touche « Relire le bon ».";
+  }
+  return e;
+}
