@@ -362,7 +362,14 @@ export interface BookingInfo {
   open_weekdays: number[];
   /** Migration 0022 : seuil des demandes à valider (null : jamais). */
   review_from?: number | null;
+  /** Migration 0039 : jours fermés à la réservation en ligne. */
+  closed?: BookingClosure[];
 }
+
+/** Un jour fermé à la réservation en ligne (migration 0039) : toute la journée, le midi (avant 15 h) ou le soir. */
+export type ClosurePart = 'jour' | 'midi' | 'soir';
+export interface BookingClosure { day: string; part: ClosurePart; note: string }
+export const CLOSURE_PART: Record<ClosurePart, string> = { jour: 'toute la journée', midi: 'le midi', soir: 'le soir' };
 
 export type CustomerKind = 'particulier' | 'entreprise' | 'artiste' | 'prestataire';
 

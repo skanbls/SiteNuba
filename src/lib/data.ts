@@ -7,7 +7,7 @@ import type { DriveFile } from './driveTree';
 import type { Delivery, MercProduct } from './deliveries';
 import { supabase } from './supabase';
 import type { MercProcess } from './process';
-import type { BookingSettings, AccountantAccess, Checklist, ColdUnit, Contact, Customer, Deadline, EmailLogEntry, EmailSettings, Issue, Kiosk, NubaEvent, Procedure, ProcedureRead, Recipe, LeaveRequest, OilLog, StaffDocument, OpeningHour, Order, Product, Profile, Reservation, Shift, ShiftChange, ShiftSwap, Site, SiteWeekly, Supplier, TempReading, TimeEntry, TodayTasks, TraceItem } from './types';
+import type { BookingClosure, BookingSettings, AccountantAccess, Checklist, ColdUnit, Contact, Customer, Deadline, EmailLogEntry, EmailSettings, Issue, Kiosk, NubaEvent, Procedure, ProcedureRead, Recipe, LeaveRequest, OilLog, StaffDocument, OpeningHour, Order, Product, Profile, Reservation, Shift, ShiftChange, ShiftSwap, Site, SiteWeekly, Supplier, TempReading, TimeEntry, TodayTasks, TraceItem } from './types';
 
 const ENTRY = '*, time_breaks(*), profiles(first_name, last_name), sites(name)';
 
@@ -229,6 +229,20 @@ export function usePendingBookings(from: string | undefined, enabled = true) {
     queryKey: ['reservations', 'pending', from],
     enabled: enabled && !!from,
     queryFn: async () => must<Reservation[]>(await supabase.from('reservations').select('*').eq('status', 'pending').gte('day', from!).order('day').order('slot')),
+    refetchInterval: 60_000,
+  });
+}
+
+/** Jours fermés à la réservation en ligne (migration 0039), du jour donné aux suivants. Sans la 0039 : liste vide. */
+export function useBookingClosures(from: string | undefined) {
+  return useQuery({
+    queryKey: ['reservations', 'closures', from],
+    enabled: !!from,
+    retry: false,
+    queryFn: async () => {
+      const { data, error } = await supabase.from('booking_closures').select('day, part, note').gte('day', from!).order('day');
+      return error ? [] : ((data ?? []) as BookingClosure[]);
+    },
     refetchInterval: 60_000,
   });
 }

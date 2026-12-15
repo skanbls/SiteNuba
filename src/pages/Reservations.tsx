@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { Icon } from '../components/Icon';
 import { Field, Layout, Loading, Section, Sheet, Spinner, useToast } from '../components/ui';
-import { useBookingSettings, useOpeningHours, usePendingBookings, useRefresh, useReservations, useTodayTasks } from '../lib/data';
+import { useBookingClosures, useBookingSettings, useOpeningHours, usePendingBookings, useRefresh, useReservations, useTodayTasks } from '../lib/data';
 import { appUrl, frError, supabase } from '../lib/supabase';
 import { addDays, dayKey, fmtDayLong, fromDayKey } from '../lib/time';
-import { SOURCE_LABEL, WEEKDAYS, type BookingSettings, type OpeningHour, type Reservation, type ReservationSource, type ReservationStatus } from '../lib/types';
+import { CLOSURE_PART, SOURCE_LABEL, WEEKDAYS, type BookingClosure, type BookingSettings, type ClosurePart, type OpeningHour, type Reservation, type ReservationSource, type ReservationStatus } from '../lib/types';
 import { useCan } from '../lib/rights';
 
 const hhmm = (t: string | null) => (t ?? '').slice(0, 5);
@@ -15,6 +15,9 @@ const STATUS: Record<ReservationStatus, [string, string]> = {
 /** Le numéro de table, pour l'équipe : « Table 12 », ou le libellé tel quel (« Terrasse 4 »). */
 const tableText = (label: string) => (/^\d+[a-z]?$/i.test(label.trim()) ? `Table ${label.trim()}` : label.trim());
 const seatable = (r: Reservation) => r.status === 'pending' || r.status === 'confirmed' || r.status === 'seated';
+/** Message si la mise à jour 0039 manque (fonction inconnue de Supabase). */
+const closureErr = (e: { message: string; code?: string }) =>
+  /set_booking_closure|schema cache/.test(e.message) ? 'Il manque la mise à jour 0039 de la base : le gérant doit la coller dans Supabase.' : frError(e);
 const shortDay = (k: string) => fromDayKey(k).toLocaleDateString('fr-FR', { weekday: 'short', day: 'numeric', month: 'short' });
 
 /** Réservations de tables : celles des clients en ligne et celles saisies par l'équipe. */
@@ -33,6 +36,9 @@ export default function Reservations() {
   const [decide, setDecide] = useState<Reservation | null>(null);
   const [tableFor, setTableFor] = useState<Reservation | null>(null);
   const closeTable = useCallback(() => setTableFor(null), []);
+  const closures = useBookingClosures(today);
+  const [closing, setClosing] = useState<string | null>(null);
+  const closeClosing = useCallback(() => setClosing(null), []);
   const [settings, setSettings] = useState(false);
   const [busy, setBusy] = useState('');
   const closeEdit = useCallback(() => setEdit(null), []);
@@ -64,6 +70,7 @@ export default function Reservations() {
   }
 
   const asks = pending.data ?? [];
+  const closed = (closures.data ?? []).find((c) => c.day === shown);
 
   return (
     <Layout title="Réservations" right={<button type="button" className="btn sm pri" onClick={() => setEdit('new')}><Icon name="plus" size={16} />Réservation</button>}>
@@ -77,6 +84,19 @@ export default function Reservations() {
         {shown !== today && <button type="button" className="btn" onClick={() => setDay('')}>Revenir à aujourd'hui</button>}
         {editor && <button type="button" className="btn" onClick={() => setSettings(true)}><Icon name="cog" />Réglages et lien de réservation</button>}
       </div>
+      {editor && !closed && shown >= today && (
+        <div className="acts"><button type="button" className="btn sm" id="res-close-day" onClick={() => setClosing(shown)}><Icon name="x" size={16} />Fermer la réservation en ligne ce jour-là</button></div>
+      )}
+      {closed && (
+        <div className="closed-day" data-testid="res-closed">
+          <Icon name="alert" />
+          <span className="grow">
+            <span className="t">Réservation en ligne fermée {CLOSURE_PART[closed.part]} ce jour-là</span>
+            <span className="sub">{closed.note ? `Message aux clients : « ${closed.note} ». ` : ''}L'équipe peut toujours noter une réservation au téléphone.</span>
+          </span>
+          {editor && <button type="button" className="btn sm" onClick={() => setClosing(shown)}>Modifier ou rouvrir</button>}
+        </div>
+      )}
 
       {asks.length > 0 && (
         <Section title={`Demandes à valider · ${asks.length}`}>
@@ -148,10 +168,74 @@ export default function Reservations() {
       )}
 
       {edit && <ReservationSheet res={edit} day={shown} onClose={closeEdit} />}
-      {settings && <BookingSettingsSheet onClose={closeSettings} />}
+      {settings && <BookingSettingsSheet today={today} closures={closures.data ?? []} onCloseDay={() => { setSettings(false); setClosing(shown >= today ? shown : today); }} onClose={closeSettings} />}
       {decide && <DeclineSheet res={decide} onClose={closeDecide} />}
       {tableFor && <TableSheet res={tableFor} onClose={closeTable} />}
+      {closing && <ClosureSheet day={closing} today={today} closures={closures.data ?? []} onClose={closeClosing} />}
     </Layout>
+  );
+}
+
+/* ---------- Fermer la réservation en ligne un jour précis (gérant, responsable des réservations) ---------- */
+function ClosureSheet({ day, today, closures, onClose }: { day: string; today: string; closures: BookingClosure[]; onClose: () => void }) {
+  const toast = useToast();
+  const refresh = useRefresh();
+  const [d, setD] = useState(day);
+  const old = closures.find((c) => c.day === d);
+  const [part, setPart] = useState<ClosurePart>(old?.part ?? 'jour');
+  const [note, setNote] = useState(old?.note ?? '');
+  const [err, setErr] = useState('');
+  const [busy, setBusy] = useState(false);
+  const booked = useReservations(d);
+  const kept = (booked.data ?? []).filter((r) => r.status === 'pending' || r.status === 'confirmed');
+  const when = d ? fmtDayLong(fromDayKey(d)) : '';
+
+  function pick(k: string) {
+    setD(k);
+    const c = closures.find((x) => x.day === k);
+    if (c) {
+      setPart(c.part);
+      setNote(c.note);
+    }
+  }
+
+  async function save(close: boolean) {
+    if (!d || d < today) return setErr('Choisis un jour à venir.');
+    setBusy(true);
+    setErr('');
+    const { error } = await supabase.rpc('set_booking_closure', { p_day: d, p_part: close ? part : '', p_note: close ? note : '' });
+    setBusy(false);
+    if (error) return setErr(closureErr(error));
+    await refresh('reservations');
+    toast(close ? `Réservation en ligne fermée ${CLOSURE_PART[part]}, ${when}` : `Réservation en ligne rouverte, ${when}`);
+    onClose();
+  }
+
+  return (
+    <Sheet title="Fermer la réservation en ligne" onClose={onClose}>
+      <form className="form" onSubmit={(e) => { e.preventDefault(); void save(true); }}>
+        <p className="note">Ce jour-là, la page de réservation et le site web ne proposent plus d'heure, et les demandes de grande table non plus. L'équipe peut toujours noter une réservation prise au téléphone.</p>
+        <div className="two">
+          <Field label="Jour"><input className="in" id="close-day" type="date" min={today} value={d} onChange={(e) => pick(e.target.value)} required /></Field>
+          <Field label="Quand">
+            <select className="in" id="close-part" value={part} onChange={(e) => setPart(e.target.value as ClosurePart)}>
+              <option value="jour">Toute la journée</option>
+              <option value="midi">Le midi (avant 15 h)</option>
+              <option value="soir">Le soir (à partir de 15 h)</option>
+            </select>
+          </Field>
+        </div>
+        <Field label="Message pour les clients" hint="Facultatif. Affiché sur la page de réservation. Ex. : Soirée privée, à bientôt !">
+          <input className="in" id="close-note" value={note} onChange={(e) => setNote(e.target.value)} maxLength={200} />
+        </Field>
+        {kept.length > 0 && (
+          <p className="note" id="close-booked">{kept.length} réservation{kept.length > 1 ? 's' : ''} déjà prise{kept.length > 1 ? 's' : ''} ce jour-là ({kept.reduce((t, r) => t + r.party, 0)} couverts) reste{kept.length > 1 ? 'nt' : ''} valable{kept.length > 1 ? 's' : ''}. Préviens les clients si besoin.</p>
+        )}
+        {err && <p className="err" role="alert">{err}</p>}
+        <button className="btn pri block" disabled={busy}>{busy ? <Spinner /> : old ? 'Enregistrer' : 'Fermer la réservation en ligne'}</button>
+        {old && <button type="button" className="btn block" disabled={busy} onClick={() => void save(false)}>Rouvrir la réservation en ligne ce jour-là</button>}
+      </form>
+    </Sheet>
   );
 }
 
@@ -318,7 +402,7 @@ function ReservationSheet({ res, day, onClose }: { res: Reservation | 'new'; day
 }
 
 /* ---------- Réglages : lien public, règles, horaires (gérant) ---------- */
-function BookingSettingsSheet({ onClose }: { onClose: () => void }) {
+function BookingSettingsSheet({ today, closures, onCloseDay, onClose }: { today: string; closures: BookingClosure[]; onCloseDay: () => void; onClose: () => void }) {
   const toast = useToast();
   const refresh = useRefresh();
   const settings = useBookingSettings(true);
@@ -352,6 +436,16 @@ function BookingSettingsSheet({ onClose }: { onClose: () => void }) {
     } catch {
       toast('Copie impossible : sélectionne le texte à la main', 'bad');
     }
+  }
+
+  async function reopen(day: string) {
+    if (day < today) return;
+    setBusy(true);
+    const { error } = await supabase.rpc('set_booking_closure', { p_day: day, p_part: '', p_note: '' });
+    setBusy(false);
+    if (error) return setErr(closureErr(error));
+    await refresh('reservations');
+    toast(`Réservation en ligne rouverte, ${fmtDayLong(fromDayKey(day))}`);
   }
 
   async function save(e: FormEvent) {
@@ -394,6 +488,22 @@ function BookingSettingsSheet({ onClose }: { onClose: () => void }) {
             <input id="bk-online" type="checkbox" checked={s.online_enabled} onChange={(e) => setS({ ...s, online_enabled: e.target.checked })} style={{ width: 22, height: 22 }} />
             <span className="grow"><span className="t">Réservation en ligne ouverte</span><span className="sub">Décoche pour la fermer : la page invite alors à appeler.</span></span>
           </label>
+
+          <div className="field">
+            <span>Jours fermés à la réservation en ligne</span>
+            <small>Pour un seul jour (privatisation, fermeture exceptionnelle…), toute la journée, le midi ou le soir.</small>
+            {closures.length > 0 && (
+              <div className="list" id="bk-closures">
+                {closures.map((c) => (
+                  <div className="row wrap" key={c.day} data-closure={c.day}>
+                    <span className="grow"><span className="t">{fmtDayLong(fromDayKey(c.day)).replace(/^./, (x) => x.toUpperCase())}</span><span className="sub">{CLOSURE_PART[c.part].replace(/^./, (x) => x.toUpperCase())}{c.note ? ` · « ${c.note} »` : ''}</span></span>
+                    <button type="button" className="btn sm" disabled={busy} onClick={() => void reopen(c.day)}>Rouvrir</button>
+                  </div>
+                ))}
+              </div>
+            )}
+            <button type="button" className="btn" id="bk-close-day" onClick={onCloseDay}><Icon name="x" />Fermer un jour précis</button>
+          </div>
 
           <div className="two">
             <Field label="Téléphone affiché aux clients"><input className="in" id="bk-phone" type="tel" value={s.phone} onChange={(e) => setS({ ...s, phone: e.target.value })} maxLength={30} /></Field>

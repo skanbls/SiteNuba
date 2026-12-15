@@ -773,6 +773,64 @@ async function main() {
   await see(ipad, 'Scanne ce code pour pointer');
   step("le numéro de table se note d'un geste depuis la liste des réservations, sur le téléphone comme sur l'iPad");
 
+  // Un jour précis fermé à la réservation en ligne : le soir, puis toute la journée ; l'équipe le voit, les clients n'ont plus d'heure.
+  const [closeDay, closeLong] = await client.evaluate((d) => {
+    const x = new Date(d + 'T12:00:00');
+    x.setDate(x.getDate() + 1);   // le mercredi qui suit
+    return [`${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}-${String(x.getDate()).padStart(2, '0')}`, x.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' })];
+  }, bookDay);
+  await boss.goto(APP + '#/reservations');
+  await boss.fill('#res-day', closeDay);
+  await boss.getByRole('button', { name: 'Fermer la réservation en ligne ce jour-là' }).click();
+  await boss.selectOption('#close-part', 'soir');
+  await boss.fill('#close-note', 'Soirée privée, à bientôt !');
+  await shot(boss, '13q8-fermer-un-jour');
+  await boss.getByRole('dialog').getByRole('button', { name: 'Fermer la réservation en ligne' }).click();
+  await see(boss, 'Réservation en ligne fermée le soir');
+  await boss.getByTestId('res-closed').getByText('Réservation en ligne fermée le soir ce jour-là').waitFor();
+  await theo.goto(APP + '#/reservations');
+  await theo.reload();
+  await theo.fill('#res-day', closeDay);
+  await theo.getByTestId('res-closed').getByText('Message aux clients : « Soirée privée, à bientôt ! »').waitFor();
+  assert.equal(await theo.getByRole('button', { name: 'Modifier ou rouvrir' }).count(), 0, "un équipier ne rouvre pas");
+  assert.equal(await theo.locator('#res-close-day').count(), 0, "un équipier ne ferme pas");
+  await noOverflow(theo, 'jour fermé en ligne');
+  await shot(theo, '13q9-jour-ferme-equipe');
+  await client.goto(APP + '#/reserver');
+  await client.reload();
+  await client.getByRole('button', { name: '2 personnes', exact: true }).click();
+  await client.fill('#book-day', closeDay);
+  await hours.getByRole('button', { name: '12:30' }).waitFor();
+  assert.equal(await hours.getByRole('button', { name: '20:00' }).count(), 0, 'le soir fermé ne se réserve plus');
+  await client.locator('#book-closed').getByText('Le soir, la réservation en ligne est fermée ce jour-là. Soirée privée, à bientôt !').waitFor();
+  await boss.getByRole('button', { name: 'Modifier ou rouvrir' }).click();
+  await boss.selectOption('#close-part', 'jour');
+  await boss.getByRole('dialog').getByRole('button', { name: 'Enregistrer' }).click();
+  await see(boss, 'Réservation en ligne fermée toute la journée');
+  await client.reload();
+  await client.getByRole('button', { name: '2 personnes', exact: true }).click();
+  assert.ok(await client.getByRole('button', { name: `${closeLong}, réservation en ligne fermée` }).isDisabled(), 'le jour fermé est grisé');
+  await client.fill('#book-day', closeDay);
+  await client.locator('#book-none').getByText(/La réservation en ligne est fermée ce jour-là\. Soirée privée, à bientôt ! Pour réserver, joignez-nous/).waitFor();
+  await shot(client, '13q10-jour-ferme-client');
+  await client.goto(APP + '#/privatiser');
+  await client.reload();
+  await client.fill('#pe-day', closeDay);
+  await client.locator('#pe-slot-none').getByText(/La réservation en ligne est fermée ce jour-là/).waitFor();
+  await boss.getByRole('button', { name: 'Réglages et lien de réservation' }).click();
+  await boss.locator(`#bk-closures [data-closure="${closeDay}"]`).getByText('Toute la journée · « Soirée privée, à bientôt ! »').waitFor();
+  await boss.locator(`#bk-closures [data-closure="${closeDay}"]`).getByRole('button', { name: 'Rouvrir' }).click();
+  await see(boss, 'Réservation en ligne rouverte');
+  await boss.locator('#bk-closures').waitFor({ state: 'detached' });
+  await boss.getByRole('button', { name: 'Fermer', exact: true }).click();
+  await boss.getByTestId('res-closed').waitFor({ state: 'detached' });
+  await client.goto(APP + '#/reserver');
+  await client.reload();
+  await client.getByRole('button', { name: '2 personnes', exact: true }).click();
+  await client.fill('#book-day', closeDay);
+  await hours.getByRole('button', { name: '20:00' }).waitFor();
+  step("le gérant ferme la réservation en ligne un jour précis (le soir, puis toute la journée) et la rouvre ; l'équipe le voit, le site ne propose plus d'heure");
+
   // 13 septies. Événements et fichier clients.
   await client.goto(APP + '#/privatiser');
   await client.reload();

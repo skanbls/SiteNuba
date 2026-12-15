@@ -172,6 +172,7 @@ const PARTS: Part[] = [
         <li>Pour un groupe, une réservation faite en ligne peut arriver en <b>Demandes à valider</b>, en haut de l'écran : un petit groupe depuis la page de réservation, une grande table depuis la page « Groupes et événements ». Touche <B>Accepter</B> : le client reçoit la confirmation. Ou <B>Refuser</B>, avec un petit mot pour lui.</li>
         <li>Pour placer les clients, touche <B>+ Table</B> sur la ligne de la réservation et écris le numéro (12, ou Terrasse 4). Touche la table notée pour la changer ou la retirer. Le client ne la voit pas.</li>
         <li>Quand les clients arrivent : <B>Arrivés</B>. S'ils ne viennent pas : <B>Absents</B>.</li>
+        <li>Un jour où la réservation en ligne est fermée (privatisation, fermeture exceptionnelle), un bandeau orange le dit en haut de la liste. Les clients ne peuvent plus réserver sur le site ce jour-là, mais toi, tu peux toujours noter une réservation prise au téléphone. Le gérant (ou le responsable des réservations) ferme un jour avec <B>Fermer la réservation en ligne ce jour-là</B> : toute la journée, le midi ou le soir.</li>
       </ol>
     ),
   },

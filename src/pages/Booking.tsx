@@ -3,7 +3,7 @@ import { useSearchParams } from 'react-router-dom';
 import { Field, Spinner } from '../components/ui';
 import { appUrl, supabase } from '../lib/supabase';
 import { addDays, dayKey, fromDayKey } from '../lib/time';
-import type { BookingInfo } from '../lib/types';
+import { CLOSURE_PART, type BookingClosure, type BookingInfo } from '../lib/types';
 import { BrandHead } from '../components/Logo';
 
 /* Pages publiques, pour les clients : on les vouvoie, contrairement au reste de l'appli. */
@@ -12,6 +12,10 @@ const longDay = (k: string) => fromDayKey(k).toLocaleDateString('fr-FR', { weekd
 const isoWeekday = (k: string) => ((fromDayKey(k).getDay() + 6) % 7) + 1;
 const people = (n: number) => `${n} personne${n > 1 ? 's' : ''}`;
 const unreachable = 'Connexion impossible pour le moment. Réessayez dans un instant, ou appelez-nous.';
+/** Un jour fermé à la réservation en ligne, dit au client : « Le soir, la réservation en ligne est fermée ce jour-là. Soirée privée. » */
+const closedText = (c: BookingClosure) =>
+  (c.part === 'jour' ? 'La réservation en ligne est fermée ce jour-là.' : `${CLOSURE_PART[c.part].replace(/^./, (x) => x.toUpperCase())}, la réservation en ligne est fermée ce jour-là.`)
+  + (c.note ? ` ${c.note}` : '');
 
 const BOOK_ERROR: Record<string, string> = {
   slot: "Ce créneau vient d'être pris ou n'est plus disponible. Choisissez-en un autre.",
@@ -54,7 +58,9 @@ export default function Booking() {
 
   // Les quatorze prochains jours ; les jours de fermeture sont affichés mais inactifs.
   const days = useMemo(() => (info ? Array.from({ length: 14 }, (_, i) => dayKey(addDays(fromDayKey(info.today), i))) : []), [info]);
-  const isOpen = (k: string) => !!info && info.open_weekdays.includes(isoWeekday(k));
+  const closure = (k: string) => info?.closed?.find((c) => c.day === k);
+  const weekdayOpen = (k: string) => !!info && info.open_weekdays.includes(isoWeekday(k));
+  const isOpen = (k: string) => weekdayOpen(k) && closure(k)?.part !== 'jour';
 
   useEffect(() => {
     if (!day || big) return;
@@ -148,7 +154,7 @@ export default function Booking() {
                   <span className="t">Quel jour ?</span>
                   <div className="chips" role="group" aria-label="Jour">
                     {days.map((k) => (
-                      <button type="button" key={k} className="chip" aria-pressed={day === k} disabled={!isOpen(k)} onClick={() => setDay(k)} aria-label={longDay(k) + (isOpen(k) ? '' : ', fermé')}>
+                      <button type="button" key={k} className="chip" aria-pressed={day === k} disabled={!isOpen(k)} onClick={() => setDay(k)} aria-label={longDay(k) + (!weekdayOpen(k) ? ', fermé' : isOpen(k) ? '' : ', réservation en ligne fermée')}>
                         {fromDayKey(k).toLocaleDateString('fr-FR', { weekday: 'short', day: 'numeric' })}
                       </button>
                     ))}
@@ -161,8 +167,9 @@ export default function Booking() {
                 {day && (
                   <section className="sec">
                     <span className="t">À quelle heure ?</span>
+                    {closure(day) && slots && slots.length > 0 && <p className="note" id="book-closed">{closedText(closure(day)!)}</p>}
                     {!slots ? <Spinner /> : slots.length === 0 ? (
-                      <p className="note">{isOpen(day) ? "Plus de créneau disponible ce jour-là. Essayez un autre jour, ou appelez-nous." : 'Nous sommes fermés ce jour-là.'}</p>
+                      <p className="note" id="book-none">{!weekdayOpen(day) ? 'Nous sommes fermés ce jour-là.' : closure(day) ? <>{closedText(closure(day)!)} Pour réserver, joignez-nous <Phone phone={info.phone} />.</> : "Plus de créneau disponible ce jour-là. Essayez un autre jour, ou appelez-nous."}</p>
                     ) : (
                       <div className="slots" role="group" aria-label="Heure">
                         {slots.map((t) => (<button type="button" key={t} className="chip" aria-pressed={slot === t} onClick={() => setSlot(t)}>{t}</button>))}
@@ -304,11 +311,16 @@ export function EventRequest() {
   const [done, setDone] = useState(false);
   const [table, setTable] = useState<{ id: string; code: string; emailed: boolean } | null>(null);
   const [nubaPhone, setNubaPhone] = useState('');
+  const [closed, setClosed] = useState<BookingClosure[]>([]);
   const group = kind === 'groupe';
+  const dayClosure = closed.find((c) => c.day === day);
 
   useEffect(() => {
     document.title = 'Groupes et événements · La Nuba';
-    void supabase.rpc('booking_info').then(({ data }) => setNubaPhone((data as BookingInfo | null)?.phone ?? ''));
+    void supabase.rpc('booking_info').then(({ data }) => {
+      setNubaPhone((data as BookingInfo | null)?.phone ?? '');
+      setClosed((data as BookingInfo | null)?.closed ?? []);
+    });
   }, []);
 
   // Une grande table : les heures d'ouverture du jour choisi.
@@ -409,18 +421,19 @@ export function EventRequest() {
           <Field label="Date souhaitée"><input className="in" id="pe-day" type="date" value={day} min={dayKey(new Date())} onChange={(e) => setDay(e.target.value)} required /></Field>
           <Field label="Nombre de personnes"><input className="in" id="pe-guests" type="number" inputMode="numeric" min={group ? 2 : 1} max={group ? 500 : 2000} value={guests} onChange={(e) => setGuests(e.target.value)} required /></Field>
         </div>
-        {group && day && (
-          <Field label="Heure d'arrivée">
-            {!slots ? <Spinner /> : slots.length === 0 ? (
-              <p className="note" id="pe-slot-none">Nous sommes fermés ce jour-là, ou il est trop tard pour réserver. Choisissez une autre date.</p>
-            ) : (
+        {group && day && (!slots ? <Spinner /> : slots.length === 0 ? (
+          <p className="note" id="pe-slot-none">{dayClosure ? <>{closedText(dayClosure)} Choisissez une autre date, ou joignez-nous <Phone phone={nubaPhone} />.</> : 'Nous sommes fermés ce jour-là, ou il est trop tard pour réserver. Choisissez une autre date.'}</p>
+        ) : (
+          <>
+            <Field label="Heure d'arrivée">
               <select className="in" id="pe-slot" value={slot} onChange={(e) => setSlot(e.target.value)} required>
                 <option value="">Choisir l'heure</option>
                 {slots.map((t) => <option key={t} value={t}>{t.replace(':', ' h ')}</option>)}
               </select>
-            )}
-          </Field>
-        )}
+            </Field>
+            {dayClosure && <p className="note" id="pe-closed">{closedText(dayClosure)}</p>}
+          </>
+        ))}
         <Field label="Nom"><input className="in" id="pe-name" value={name} onChange={(e) => setName(e.target.value)} autoComplete="name" required maxLength={80} /></Field>
         <Field label="Société ou association" hint="Facultatif."><input className="in" id="pe-company" value={company} onChange={(e) => setCompany(e.target.value)} autoComplete="organization" maxLength={100} /></Field>
         <div className="two">
