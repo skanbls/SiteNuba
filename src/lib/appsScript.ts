@@ -100,6 +100,9 @@ export function buildAppsScript(o: ScriptOptions): string {
  */
 var NUBA = ${JSON.stringify(conf, null, 2)};
 
+// Vrai quand l'appli refuse la clé : un script plus récent a été créé, celui-ci doit s'arrêter.
+var NUBA_REMPLACE = false;
+
 function installer() {
   ScriptApp.getProjectTriggers()
     .filter(function (t) { return t.getHandlerFunction() === 'envoyerSiChangement'; })
@@ -186,11 +189,22 @@ function nubaEnvoyer_(force) {
   if (NUBA.dossierSalaries) {
     try { nubaDocumentsEnvoyer_(props, force, debut, erreurs); } catch (e) { erreurs.push('documents : ' + (e && e.message ? e.message : e)); }
   }
+  // Clé refusée : ce script a été remplacé. Il arrête ses envois toutes les 10 minutes, pour ne pas
+  // tourner en double avec le nouveau ; « installer » les remet en route une fois le dernier script collé.
+  if (NUBA_REMPLACE) {
+    ScriptApp.getProjectTriggers()
+      .filter(function (t) { return t.getHandlerFunction() === 'envoyerSiChangement'; })
+      .forEach(function (t) { ScriptApp.deleteTrigger(t); });
+    throw new Error("Clé refusée : un script plus récent a été créé dans l'appli, celui-ci s'est arrêté. Si c'est bien le projet à garder, colle le dernier script créé dans l'appli à la place de tout ce texte, enregistre, puis lance « installer ». Sinon, supprime ce projet.");
+  }
   if (erreurs.length) throw new Error('Envoi vers Nuba incomplet. ' + erreurs.join(' | '));
 }
 
 function nubaRaison_(res, code, corps, marque) {
-  if (res && res.error === 'key') return "clé refusée. Génère un nouveau script dans l'appli (Administration, Mercuriales).";
+  if (res && res.error === 'key') {
+    NUBA_REMPLACE = true;
+    return "clé refusée. Génère un nouveau script dans l'appli (Administration, Mercuriales).";
+  }
   if (res && res.error === 'too_many') return 'trop d\\'envois en peu de temps, nouvel essai dans 10 minutes.';
   if (res && res.error === 'payload') return 'contenu illisible (onglet renommé ou vidé ?).';
   if (res && res.error === 'empty') return "le dossier des salariés paraît vide : rien n'a été retiré. Vérifie son lien dans l'appli.";

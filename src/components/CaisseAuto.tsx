@@ -5,6 +5,7 @@ import { PAY_KINDS, autoError, kickBusy, kickDiagnosis, type AutoYavin, type Aut
 import { frError, supabase, url as projectUrl } from '../lib/supabase';
 import { dayKey, fmtDay, fmtTime } from '../lib/time';
 import { Field, Loading, Section, Sheet, Spinner, useToast } from './ui';
+import { Icon } from './Icon';
 
 const euro = new Intl.NumberFormat('fr-FR', { style: 'currency', currency: 'EUR' });
 const eur = (n: number | null | undefined) => (n === null || n === undefined ? '–' : euro.format(n));
@@ -89,6 +90,42 @@ export function CaisseAutoAdmin() {
       <p className="note">Le soir, l'équipe ne compte que les espèces : le CA, les paiements et le terminal CB sont lus dans Zelty et Yavin, et les écarts relevés. Chaque matin, le script Google recopie la veille dans « Ventes du jour » du tableau de bord.</p>
       {open && d && <CaisseAutoSheet status={d} onClose={() => setOpen(false)} onSaved={() => void st.refetch()} />}
     </Section>
+  );
+}
+
+/**
+ * La forme des réponses (sans client) : Zelty d'abord, les champs d'une addition en clair (pour savoir
+ * si Zelty donne les articles vendus), et un bouton pour copier le tout.
+ */
+export function DiagShape({ diag }: { diag: unknown }) {
+  const toast = useToast();
+  const obj = (v: unknown): Record<string, unknown> | null => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null);
+  const d = obj(diag);
+  const zelty = obj(d?.zelty);
+  const order = obj(zelty?.order);
+  const text = JSON.stringify(d ? { zelty: d.zelty, yavin: d.yavin, ...d } : diag, null, 1);
+  // Les champs d'une addition, et ceux des listes qu'elle contient (articles, paiements…).
+  const lists = order ? Object.entries(order).filter(([, v]) => Array.isArray(v) && obj(v[0])).map(([k, v]) => `${k} : ${Object.keys(obj((v as unknown[])[0])!).join(', ')}`) : [];
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(text);
+      toast('Forme des réponses copiée');
+    } catch {
+      toast('Copie impossible ici : sélectionne le texte dans le cadre et copie-le.', 'bad');
+    }
+  }
+  return (
+    <details className="row" style={{ display: 'block' }} data-testid="caisse-diag">
+      <summary className="sub">Forme des réponses (sans client), pour le réglage</summary>
+      {order && (
+        <p className="sub" data-testid="caisse-diag-order" style={{ overflowWrap: 'anywhere', margin: '10px 0' }}>
+          <b>Une addition Zelty contient :</b> {Object.keys(order).join(', ')}.
+          {lists.map((l) => <span key={l}><br />{l}.</span>)}
+        </p>
+      )}
+      <button type="button" className="btn sm" onClick={() => void copy()}><Icon name="copy" size={16} />Copier la forme des réponses</button>
+      <pre style={{ whiteSpace: 'pre-wrap', fontSize: 11, maxHeight: 240, overflow: 'auto' }}>{text}</pre>
+    </details>
   );
 }
 
@@ -222,12 +259,7 @@ function CaisseAutoSheet({ status, onClose, onSaved }: { status: Status; onClose
           {test.yavin && (
             <div className="row"><span className="grow"><span className="t">Yavin · terminal</span><span className="sub">{plural(test.yavin.count, 'paiement')} · pourboires {eur(test.yavin.gifts)} · remboursements {eur(test.yavin.refunds)}</span></span><span className="end num"><b>{eur(test.yavin.total)}</b></span></div>
           )}
-          {test.diag !== null && test.diag !== undefined && (
-            <details className="row">
-              <summary className="sub">Forme des réponses (sans client), pour le réglage</summary>
-              <pre style={{ whiteSpace: 'pre-wrap', fontSize: 11, maxHeight: 240, overflow: 'auto' }}>{JSON.stringify(test.diag, null, 1)}</pre>
-            </details>
-          )}
+          {test.diag !== null && test.diag !== undefined && <DiagShape diag={test.diag} />}
         </div>
       )}
 

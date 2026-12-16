@@ -566,11 +566,20 @@ function SyncProblem({ brand, linked, syncedAt, log, keyAt }: {
 }) {
   const last = log.find((l) => l.brand === brand);
   const key = keyAt ? new Date(keyAt).getTime() : 0;
+  if (last && !last.ok && new Date(last.at).getTime() >= key && /clé refusée/i.test(last.message) && syncedAt && new Date(syncedAt).getTime() >= key) {
+    // Le dernier script envoie bien depuis la nouvelle clé : le refus vient d'un ancien script resté en route.
+    return (
+      <span className="sub" style={{ color: 'var(--warn)' }} data-merc-old-script={brand}>
+        Les données arrivent bien. Mais un ancien script Google envoie encore avec une ancienne clé (refusé {fmtDay(last.at)} à {fmtTime(last.at)}).
+        Sur ton ordinateur, ouvre script.google.com/home/triggers (« Mes déclencheurs ») : garde une seule ligne « envoyerSiChangement », celle du projet où tu as collé le dernier script, et supprime les autres (⋮ puis « Supprimer le déclencheur »).
+      </span>
+    );
+  }
   if (last && !last.ok && new Date(last.at).getTime() >= key) {
     return (
       <span className="sub err" data-merc-error={brand}>
         Dernier envoi refusé, {fmtDay(last.at)} à {fmtTime(last.at)} : {last.message}.
-        {/clé refusée/i.test(last.message) && " Le script installé dans Google n'a pas la dernière clé : colle le dernier script créé ici à la place de tout le texte de ton projet, enregistre, puis lance « installer »."}
+        {/clé refusée/i.test(last.message) && " Le script installé dans Google n'a pas la dernière clé : colle le dernier script créé ici à la place de tout le texte de ton projet, enregistre, puis lance « installer ». Sur script.google.com/home/triggers (« Mes déclencheurs »), il ne doit rester qu'une ligne « envoyerSiChangement »."}
       </span>
     );
   }
@@ -670,6 +679,7 @@ function MercSheet({ sources, dashboardUrl, docsUrl, keyAt, onClose }: { sources
             <li>Efface tout le texte déjà présent, colle le script, et enregistre (icône disquette).</li>
             <li>En haut, choisis la fonction « installer », puis « Exécuter ». Google demande d'autoriser l'accès à tes feuilles (et à ton Drive, pour le dossier des salariés) : accepte (s'il parle d'application non validée : « Paramètres avancés », puis « Accéder »).</li>
             <li>Reviens ici : la date de réception s'affiche sous chaque mercuriale. Ensuite, tout se met à jour seul, toutes les dix minutes.</li>
+            <li>Sur script.google.com/home/triggers (« Mes déclencheurs »), il ne doit rester qu'une ligne « envoyerSiChangement » : celle de ce projet. Supprime les autres (⋮ puis « Supprimer le déclencheur »), sinon un ancien script continue d'envoyer avec son ancienne clé.</li>
             <li>Ne crée plus de nouveau script ensuite : chaque « Créer le script » change la clé et arrête celui que tu viens de coller.</li>
           </ol>
           <textarea className="in" id="merc-script" readOnly value={script} rows={8} style={{ fontFamily: 'ui-monospace, monospace', fontSize: 12 }} onFocus={(e) => e.currentTarget.select()} />

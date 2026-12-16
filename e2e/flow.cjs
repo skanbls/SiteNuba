@@ -1565,9 +1565,11 @@ async function main() {
   execFileSync('curl', ['-s', '-X', 'POST', conf.adresse, '-H', 'Content-Type: application/json', '-H', `apikey: ${conf.clePublique}`,
     '--data-binary', JSON.stringify({ p_key: 'nuba_ancienne_cle', p_payload: { brand: 'saveurs_nomades', recipes: [], lines: [], orders: [] } })]);
   await boss.goto(APP + '#/reglages');
-  await boss.locator('[data-merc-error="saveurs_nomades"]').getByText(/Clé refusée.*n'a pas la dernière clé/).waitFor();
-  assert.equal(await boss.locator('[data-merc-error="comptoir"]').count(), 0, 'le Comptoir n\'a pas d\'erreur');
-  step("un envoi refusé est expliqué sous la mercuriale concernée");
+  // Le dernier script envoie bien : le refus vient d'un ancien script resté en route dans Google.
+  await boss.locator('[data-merc-old-script="saveurs_nomades"]').getByText(/Les données arrivent bien\. Mais un ancien script Google envoie encore/).waitFor();
+  assert.equal(await boss.locator('[data-merc-error="saveurs_nomades"]').count(), 0, "ce n'est pas le dernier script qui est refusé");
+  assert.equal(await boss.locator('[data-merc-old-script="comptoir"], [data-merc-error="comptoir"]').count(), 0, 'le Comptoir n\'a pas d\'erreur');
+  step("un envoi refusé est expliqué sous la mercuriale concernée : ici, un ancien script resté en route");
 
   // 13 decies bis. La carte Nuba : fiches pour la cuisine et le bar, allergènes pour la salle, quantités pour la mise en place.
   await theo.goto(APP + '#/fiches');

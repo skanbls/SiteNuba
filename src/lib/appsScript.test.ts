@@ -511,9 +511,23 @@ describe('script Google des mercuriales', () => {
   });
 
   it('dit pourquoi un envoi est refusé, sans retenir la version refusée', () => {
-    const { g, sent, props } = fakeGoogle({ ID_SN: { name: 'SN', tabs: SN }, ID_CM: { name: 'CM', tabs: CM } }, '{"ok":false,"error":"key"}');
-    expect(() => run(buildAppsScript(opts), g).envoyerSiChangement()).toThrow(/clé refusée/);
+    const { g, sent, props } = fakeGoogle({ ID_SN: { name: 'SN', tabs: SN }, ID_CM: { name: 'CM', tabs: CM } }, '{"ok":false,"error":"too_many"}');
+    expect(() => run(buildAppsScript(opts), g).envoyerSiChangement()).toThrow(/trop d'envois/);
     expect(sent).toHaveLength(2);
     expect(props.size).toBe(0);
+  });
+
+  it("un script remplacé (clé refusée) s'arrête au lieu de tourner en double avec le nouveau", () => {
+    const { g, sent, props, triggers } = fakeGoogle({ ID_SN: { name: 'SN', tabs: SN }, ID_CM: { name: 'CM', tabs: CM } }, '{"ok":false,"error":"key"}');
+    expect(() => run(buildAppsScript(opts), g).envoyerSiChangement()).toThrow(/un script plus récent a été créé dans l'appli, celui-ci s'est arrêté/);
+    expect(sent).toHaveLength(2);
+    expect(props.size).toBe(0);
+    expect(triggers.map((t) => t.fn)).toEqual(['autreChose']);
+  });
+
+  it("une autre erreur n'arrête pas les envois", () => {
+    const { g, triggers } = fakeGoogle({ ID_SN: { name: 'SN', tabs: SN } }, '{"ok":false,"error":"db","message":"x"}');
+    expect(() => run(buildAppsScript({ ...opts, comptoir: '' }), g).envoyerSiChangement()).toThrow(/refusé par la base/);
+    expect(triggers.map((t) => t.fn)).toEqual(['envoyerSiChangement', 'autreChose']);
   });
 });
