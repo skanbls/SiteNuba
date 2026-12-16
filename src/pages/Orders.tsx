@@ -2,7 +2,8 @@ import { useCallback, useMemo, useState, type FormEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Icon } from '../components/Icon';
 import { Field, Layout, Loading, Section, Sheet, Spinner, useToast } from '../components/ui';
-import { useOrders, useProducts, useRefresh, useSuppliers, useTeam } from '../lib/data';
+import { useOrders, useProducts, useRefresh, useStockOutlook, useSuppliers, useTeam } from '../lib/data';
+import { fmtStock, forecast, needsById } from '../lib/stockOut';
 import { frError, supabase } from '../lib/supabase';
 import { fmtDateShort, fmtTime } from '../lib/time';
 import { ORDER_LABEL, ORDER_PILL, toOrder, type Order, type Product, type Supplier } from '../lib/types';
@@ -24,7 +25,7 @@ const waNumber = (phone: string) => {
   return d.startsWith('0') ? `33${d.slice(1)}` : d;
 };
 
-/** Commandes aux fournisseurs : préparation à partir des seuils, envoi, réception. */
+/** Commandes aux fournisseurs : préparation à partir des seuils et de ce qui va sortir, envoi, réception. */
 export default function Orders() {
   const can = useCan();
   const editor = can('stocks');
@@ -47,7 +48,15 @@ export default function Orders() {
   const activeProducts = (products.data ?? []).filter((p) => p.active);
   const activeSuppliers = (suppliers.data ?? []).filter((s) => s.active);
   const onOrder = new Set(all.filter((o) => o.status === 'draft' || o.status === 'sent').flatMap((o) => o.order_lines.map((l) => l.product_id)));
-  const needed = activeProducts.filter((p) => p.threshold > 0 && p.quantity < p.threshold && !onOrder.has(p.id));
+  // Ce qui va sortir d'ici une semaine (commandes Mijote, prestations : 0040) compte comme déjà sorti.
+  const outlook = useStockOutlook(7);
+  const out = outlook.data ?? null;
+  const needs = useMemo(() => needsById(out ?? undefined), [out]);
+  const needOf = (p: Product) => needs.get(p.id)?.qty ?? 0;
+  const amount = (p: Product) => forecast(p, needOf(p)).toOrder;
+  const until = out ? fmtDateShort(out.to) : '';
+  const needed = activeProducts.filter((p) => forecast(p, needOf(p)).low && !onOrder.has(p.id));
+  const detail = (p: Product) => [`en stock ${qty(p.quantity)}`, needOf(p) > 0 ? `${fmtStock(needOf(p), '')} à sortir d'ici le ${until}` : '', p.threshold > 0 ? `seuil ${qty(p.threshold)}` : '', p.unit].filter(Boolean).join(' · ');
   const groups = activeSuppliers.map((s) => ({ s, items: needed.filter((p) => p.supplier_id === s.id) })).filter((g) => g.items.length > 0);
   const orphans = needed.filter((p) => !p.supplier_id || !activeSuppliers.some((s) => s.id === p.supplier_id));
   const current = all.filter((o) => o.status === 'draft' || o.status === 'sent');
@@ -56,7 +65,7 @@ export default function Orders() {
 
   async function create(supplierId: string, items: Product[]) {
     setBusy(true);
-    const { data, error } = await supabase.rpc('save_order', { p_id: null, p_supplier: supplierId, p_note: '', p_lines: items.map((p) => ({ product_id: p.id, quantity: toOrder(p) })) });
+    const { data, error } = await supabase.rpc('save_order', { p_id: null, p_supplier: supplierId, p_note: '', p_lines: items.map((p) => ({ product_id: p.id, quantity: amount(p) })) });
     setBusy(false);
     if (error) return toast(frError(error), 'bad');
     await refresh('orders');
@@ -86,6 +95,7 @@ export default function Orders() {
     <Layout title="Commandes" right={activeSuppliers.length > 0 && <button type="button" className="btn sm pri" onClick={() => setPicking(true)}><Icon name="plus" size={16} />Commande</button>}>
       <Section title="À commander">
         {groups.length === 0 && orphans.length === 0 && <div className="list"><p className="empty">Rien à commander : tous les produits sont au-dessus de leur seuil, ou déjà en commande.</p></div>}
+        {out && out.sources.length > 0 && <p className="note" data-testid="order-outlook">Compte aussi ce qui va sortir d'ici le {until} : {Array.from(new Set(out.sources.map((x) => x.label))).join(', ')}.</p>}
         {groups.map(({ s, items }) => (
           <div className="list" key={s.id} data-suggest={s.name}>
             <div className="row wrap">
@@ -99,9 +109,9 @@ export default function Orders() {
               <div className="row" key={p.id}>
                 <div className="grow">
                   <span className="t" style={{ fontWeight: 500 }}>{p.name}</span>
-                  <span className="sub">en stock {qty(p.quantity)} · seuil {qty(p.threshold)}{p.unit ? ` · ${p.unit}` : ''}</span>
+                  <span className="sub" data-detail={p.name}>{detail(p)}</span>
                 </div>
-                <span className="t num">{qty(toOrder(p))}</span>
+                <span className="t num">{qty(amount(p))}</span>
               </div>
             ))}
           </div>
@@ -109,7 +119,7 @@ export default function Orders() {
         {orphans.length > 0 && (
           <div className="list">
             <div className="row"><div className="grow"><span className="t">Sans fournisseur</span><span className="sub">{editor ? 'Attribue un fournisseur à ces produits dans Stocks pour pouvoir les commander.' : 'Le gérant doit attribuer un fournisseur à ces produits.'}</span></div></div>
-            {orphans.map((p) => (<div className="row" key={p.id}><div className="grow"><span className="t" style={{ fontWeight: 500 }}>{p.name}</span><span className="sub">en stock {qty(p.quantity)} · seuil {qty(p.threshold)}</span></div></div>))}
+            {orphans.map((p) => (<div className="row" key={p.id}><div className="grow"><span className="t" style={{ fontWeight: 500 }}>{p.name}</span><span className="sub">{detail(p)}</span></div></div>))}
           </div>
         )}
       </Section>

@@ -1,7 +1,9 @@
 import { useCallback, useMemo, useState, type FormEvent } from 'react';
 import { Icon } from '../components/Icon';
 import { Chips, Field, Layout, Loading, Section, Sheet, Spinner, useToast } from '../components/ui';
-import { useCustomers, useEvents, useRefresh, useSiteWeekly, useSites, useTeam, useTodayTasks } from '../lib/data';
+import { useCustomers, useEventMenu, useEventNeeds, useEvents, useMenuItems, useMercRecipes, useProducts, useRefresh, useSiteWeekly, useSites, useTeam, useTodayTasks } from '../lib/data';
+import { fmtBase, fmtStock, type MenuLineIn } from '../lib/stockOut';
+import { BRAND_LABEL } from '../lib/production';
 import { posterSrc } from '../lib/poster';
 import { appUrl, frError, supabase } from '../lib/supabase';
 import { dayKey, fmtDateShort, fmtTime, fromDayKey } from '../lib/time';
@@ -197,6 +199,7 @@ function EventSheet({ event, editor, customers, sites, who, onClose }: { event: 
           )}
         </Section>
       )}
+      {old && <EventMenu event={old} editor={editor} />}
 
       {!editor && old ? (
         <div className="list">
@@ -271,6 +274,141 @@ function EventSheet({ event, editor, customers, sites, who, onClose }: { event: 
 }
 
 /* ---------- Une privatisation qui ne prend pas toute la salle : une réservation ---------- */
+/* ---------- Menu d'une prestation : ses fiches sortent du stock le lendemain (0040) ---------- */
+type MenuDraft = MenuLineIn & { q: string };
+const MENU_SOURCE: Record<MenuLineIn['source'], string> = { carte: 'Carte Nuba', saveurs_nomades: BRAND_LABEL.saveurs_nomades, comptoir: BRAND_LABEL.comptoir };
+const MENU_KIND: Record<string, string> = { plat: 'plat', boisson: 'boisson', preparation: 'préparation' };
+const toNum = (v: string) => Number(v.replace(',', '.'));
+
+function EventMenu({ event, editor }: { event: NubaEvent; editor: boolean }) {
+  const toast = useToast();
+  const refresh = useRefresh();
+  const menu = useEventMenu(event.id);
+  const saved = menu.data;
+  const [draft, setDraft] = useState<MenuDraft[] | null>(null);
+  const [picking, setPicking] = useState(false);
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  const lines: MenuDraft[] = draft ?? (saved ?? []).map((l) => ({ ...l, q: String(l.qty).replace('.', ',') }));
+  const items = useMenuItems(lines.some((l) => l.kind === 'preparation'));
+  const needs = useEventNeeds(event.id, open && !draft);
+  const products = useProducts();
+  const closePick = useCallback(() => setPicking(false), []);
+  if (saved == null) return null; // pas encore la mise à jour 0040, ou en chargement
+  if (!editor && saved.length === 0) return null;
+  if (editor && saved.length === 0 && !draft && !['privatisation', 'exterieur'].includes(event.kind)) return null;
+
+  const unitOf = (l: MenuLineIn) => (l.kind === 'preparation' ? (items.data ?? []).find((i) => i.kind === 'preparation' && i.name === l.name)?.yield_unit || 'unités' : 'portions');
+  const counted = ['acompte', 'confirme', 'termine'].includes(event.status);
+  const change = (k: number, q: string) => setDraft(lines.map((l, j) => (j === k ? { ...l, q } : l)));
+  const remove = (k: number) => setDraft(lines.filter((_, j) => j !== k));
+
+  async function save() {
+    if (lines.some((l) => !(toNum(l.q) > 0))) return setErr('Indique une quantité pour chaque fiche.');
+    setBusy(true);
+    setErr('');
+    const { error } = await supabase.rpc('save_event_menu', { p_event: event.id, p_lines: lines.map(({ source, kind, name, q }) => ({ source, kind, name, qty: toNum(q) })) });
+    setBusy(false);
+    if (error) return setErr(frError(error));
+    await refresh('events', 'products');
+    setDraft(null);
+    toast('Menu enregistré');
+  }
+
+  const name = new Map((products.data ?? []).map((p) => [p.id, p]));
+  return (
+    <Section title="Menu de la prestation">
+      <p className="note">
+        {counted ? 'Le lendemain de la prestation, ces fiches sortent leurs ingrédients du stock.' : "Ces fiches sortiront leurs ingrédients du stock le lendemain, une fois l'acompte reçu ou la prestation confirmée."}
+        {editor ? ' Laisse vide si la prestation passe en caisse article par article.' : ''}
+      </p>
+      <div className="list" data-testid="event-menu">
+        {lines.length === 0 && <p className="empty">Aucune fiche pour l'instant.</p>}
+        {lines.map((l, k) => (
+          <div className="row wrap" key={`${l.source}|${l.kind}|${l.name}`} data-menu-line={l.name}>
+            <span className="grow"><span className="t" style={{ fontWeight: 500 }}>{l.name}</span><span className="sub">{MENU_SOURCE[l.source]}{l.kind ? ` · ${MENU_KIND[l.kind]}` : ''}</span></span>
+            {editor ? (
+              <span className="end">
+                <input className="in qty num" inputMode="decimal" aria-label={`Quantité de ${l.name}`} value={l.q} onChange={(e) => change(k, e.target.value)} />
+                <span className="sub">{unitOf(l)}</span>
+                <button type="button" className="btn sm no" aria-label={`Retirer « ${l.name} »`} onClick={() => remove(k)}><Icon name="x" size={16} /></button>
+              </span>
+            ) : <span className="t num">{fmtStock(l.qty, unitOf(l))}</span>}
+          </div>
+        ))}
+      </div>
+      {editor && (
+        <div className="acts">
+          {!picking && <button type="button" className="btn" id="menu-add" disabled={busy || lines.length >= 80} onClick={() => setPicking(true)}><Icon name="plus" size={16} />Ajouter une fiche</button>}
+          {draft && <button type="button" className="btn pri" id="menu-save" disabled={busy} onClick={() => void save()}>{busy ? <Spinner /> : 'Enregistrer le menu'}</button>}
+        </div>
+      )}
+      {picking && <MenuPicker guests={event.guests} taken={lines} onPick={(l) => { setDraft([...lines, l]); setPicking(false); }} onClose={closePick} />}
+      {err && <p className="err" role="alert">{err}</p>}
+      {!draft && saved.length > 0 && (
+        <details className="guide" onToggle={(e) => setOpen(e.currentTarget.open)} data-testid="event-needs">
+          <summary>Ce que ce menu sortira du stock</summary>
+          {needs.isLoading && <Loading />}
+          {needs.error && <p className="err">{frError(needs.error)}</p>}
+          <div className="list">
+            {(needs.data ?? []).filter((n) => n.state !== 'ignore').map((n, k) => {
+              const p = n.product_id ? name.get(n.product_id) : undefined;
+              return (
+                <div className="row" key={k} data-need-line={n.ingredient ?? n.problem ?? ''}>
+                  <span className="grow">
+                    <span className="t" style={{ fontWeight: 500 }}>{n.state === 'fiche' ? n.problem : n.ingredient}</span>
+                    <span className="sub">
+                      {n.state === 'ok' ? `→ ${p?.name ?? 'produit du stock'}${p ? ` (en stock ${fmtStock(p.quantity, p.unit)})` : ''}`
+                        : n.state === 'sans_produit' ? "Pas relié à un produit du stock : à relier dans Stocks."
+                        : n.state === 'unite' ? `${n.problem} : à régler dans Stocks.` : 'Fiche à compléter dans la mercuriale.'}
+                    </span>
+                  </span>
+                  <span className="t num">{n.state === 'ok' && p && n.stock_qty != null ? fmtStock(n.stock_qty, p.unit) : n.qty != null && n.unit ? fmtBase(n.qty, n.unit) : ''}</span>
+                </div>
+              );
+            })}
+          </div>
+        </details>
+      )}
+    </Section>
+  );
+}
+
+// Choisir une fiche : dans la section, pas dans une deuxième fenêtre par-dessus l'événement.
+function MenuPicker({ guests, taken, onPick, onClose }: { guests: number | null; taken: MenuLineIn[]; onPick: (l: MenuDraft) => void; onClose: () => void }) {
+  const items = useMenuItems(true);
+  const recipes = useMercRecipes();
+  const [search, setSearch] = useState('');
+  const needle = search.trim().toLowerCase();
+  const has = new Set(taken.map((l) => `${l.source}|${l.kind}|${l.name}`));
+  const all: (MenuLineIn & { sub: string })[] = [
+    ...(items.data ?? []).map((i) => ({ source: 'carte' as const, kind: i.kind, name: i.name, qty: 0, sub: `Carte Nuba · ${MENU_KIND[i.kind]}${i.category ? ` · ${i.category}` : ''}` })),
+    ...(recipes.data ?? []).map((r) => ({ source: r.brand, kind: '' as const, name: r.name, qty: 0, sub: `${BRAND_LABEL[r.brand]}${r.category ? ` · ${r.category}` : ''}` })),
+  ].filter((x) => !has.has(`${x.source}|${x.kind}|${x.name}`) && (!needle || x.name.toLowerCase().includes(needle)));
+  const loading = items.isLoading || recipes.isLoading;
+  return (
+    <div className="stack" style={{ gap: 10 }} data-testid="menu-picker">
+      <div className="edit-row">
+        <input className="in" id="menu-search" type="search" placeholder="Chercher un plat, une boisson, une préparation" aria-label="Chercher une fiche" value={search} onChange={(e) => setSearch(e.target.value)} autoFocus />
+        <button type="button" className="btn sm" onClick={onClose}>Fermer</button>
+      </div>
+      <p className="note">Plats, boissons et fiches Mijote se comptent en portions ; une préparation dans l'unité de son rendement.</p>
+      <div className="list">
+        {loading && <Loading />}
+        {!loading && all.length === 0 && <p className="empty">Aucune fiche ne correspond.</p>}
+        {all.slice(0, 30).map((x) => (
+          <button type="button" className="row" key={`${x.source}|${x.kind}|${x.name}`} data-pick-fiche={x.name}
+            onClick={() => onPick({ source: x.source, kind: x.kind, name: x.name, qty: 0, q: x.kind === 'preparation' ? '1' : String(guests && guests > 0 ? guests : 1) })}>
+            <span className="grow"><span className="t" style={{ fontWeight: 500 }}>{x.name}</span><span className="sub">{x.sub}</span></span>
+            <span className="chev"><Icon name="plus" size={18} /></span>
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 function ToReservation({ event, email, onClose, onDone }: { event: NubaEvent; email: string; onClose: () => void; onDone: () => void }) {
   const toast = useToast();
   const refresh = useRefresh();

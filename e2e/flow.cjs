@@ -1806,6 +1806,81 @@ async function main() {
   await boss.locator('[data-delivery="Primeur Test"]').getByText('2 écarts').waitFor();
   step("stocks reliés à la mercuriale Nuba : inventaire depuis la mercuriale ; le bon de livraison photographié est lu, vérifié, validé, et le stock suit");
 
+  // 13 decies quinquies. Sorties automatiques : les commandes Mijote et le menu d'une prestation sortent leurs ingrédients du stock.
+  await boss.goto(APP + '#/stocks');
+  const outUnlinked = boss.getByTestId('out-unlinked');
+  await outUnlinked.locator('[data-unlinked="Semoule"]').getByText('1,68 kg pour Mijote Comptoir Méditerranéen').waitFor();   // 40 taboulés × 40 g × 1,05
+  await boss.getByTestId('out-sources').locator('[data-out-source="Mijote Comptoir Méditerranéen"]').waitFor();
+  // Le gérant suit la semoule en stock, en sacs de 5 kg, et relie l'ingrédient des fiches à ce produit.
+  await boss.getByRole('button', { name: 'Produit', exact: true }).click();
+  await boss.getByRole('button', { name: /Produit hors mercuriale/ }).click();
+  await boss.fill('#prod-name', 'Semoule fine');
+  await boss.fill('#prod-unit', 'sac 5 kg');
+  await boss.fill('#prod-threshold', '2');
+  await boss.selectOption('#prod-supplier', { label: 'Cave Garonne' });
+  await boss.getByRole('button', { name: 'Enregistrer' }).click();
+  await see(boss, 'Produit ajouté');
+  await outUnlinked.getByRole('button', { name: 'Relier Semoule', exact: true }).click();
+  await boss.fill('#pick-search', 'semoule');
+  await boss.getByTestId('pick-stock').locator('[data-pick="Semoule fine"]').click();
+  assert.ok(await boss.locator('#link-base').isDisabled(), 'les fiches comptent la semoule en grammes');
+  await boss.fill('#link-per', '5000');
+  await boss.getByRole('dialog').getByRole('button', { name: 'Relier', exact: true }).click();
+  await see(boss, '« Semoule » relié à Semoule fine');
+  await boss.locator('[data-need="Semoule fine"]').getByText(/^0,34 sac 5 kg à sortir d'ici le /).waitFor();   // 1 680 g ÷ 5 000 g
+  assert.equal(await boss.locator('[data-unlinked="Semoule"]').count(), 0, 'la semoule est reliée');
+  await boss.getByTestId('out-links').locator('[data-link="Semoule"]').waitFor({ state: 'attached' });
+  await noOverflow(boss, 'sorties automatiques');
+  await shot(boss, '13zm-sorties-stock');
+  // Théo compte deux sacs ; la commande Mijote d'hier sort toute seule quand il rouvre Stocks.
+  await theo.goto(APP + '#/stocks');
+  assert.equal(await theo.getByTestId('out-unlinked').getByRole('button', { name: 'Relier' }).count(), 0, "un équipier ne relie pas d'ingrédient");
+  await theo.getByRole('button', { name: "Faire l'inventaire" }).click();
+  await theo.getByLabel('Quantité comptée de Semoule fine').fill('2');
+  await theo.getByRole('button', { name: /Enregistrer l'inventaire/ }).click();
+  await see(theo, 'Inventaire enregistré');
+  psqlLiv("update public.stock_settings set out_from = public.service_day() - 1 where id");
+  psqlLiv("insert into public.merc_orders (brand, position, day, formula, dish, portions) values ('comptoir', 99, public.service_day() - 1, 'Entrée', 'Taboulé oriental', 10)");
+  await theo.reload();
+  await theo.locator('[data-product="Semoule fine"]').getByLabel('Quantité de Semoule fine').getByText('1,92', { exact: true }).waitFor();   // 2 − 420 g ÷ 5 000 g
+  await theo.getByRole('button', { name: 'Mouvements de Semoule fine' }).click();
+  const movesSheet = theo.getByRole('dialog');
+  await movesSheet.locator('[data-move="mijote"]').getByText('Commande Mijote').waitFor();
+  await movesSheet.locator('[data-move="mijote"]').getByText('−0,08').waitFor();
+  await movesSheet.locator('[data-move="inventaire"]').waitFor();
+  await movesSheet.getByTestId('moves-need').getByText('Mijote Comptoir Méditerranéen').waitFor();
+  await noOverflow(theo, 'mouvements du stock');
+  await shot(theo, '13zm-mouvements');
+  await movesSheet.getByRole('button', { name: 'Fermer' }).click();
+  assert.equal(psqlLiv("select count(*) from public.stock_moves m join public.products p on p.id = m.product_id where p.name = 'Semoule fine' and m.reason = 'mijote'"), '1', 'sortie une seule fois');
+  // Commandes : la semoule passe sous le seuil d'ici la livraison du Comptoir.
+  await theo.goto(APP + '#/commandes');
+  await theo.locator('[data-suggest="Cave Garonne"] [data-detail="Semoule fine"]').getByText(/0,34 à sortir d'ici le/).waitFor();
+  await theo.getByTestId('order-outlook').getByText(/Mijote Comptoir Méditerranéen/).waitFor();
+  // Le menu d'une prestation : le gérant y met le taboulé du Comptoir, pour 40 personnes.
+  await boss.goto(APP + '#/evenements');
+  await boss.locator('[data-event="Anniversaire de Nadia"]').click();
+  await boss.locator('#menu-add').click();
+  await boss.fill('#menu-search', 'taboul');
+  await boss.locator('[data-pick-fiche="Taboulé oriental"]').click();
+  assert.equal(await boss.getByLabel('Quantité de Taboulé oriental').inputValue(), '40', 'une portion par personne');
+  await boss.locator('#menu-save').click();
+  await see(boss, 'Menu enregistré');
+  await boss.getByTestId('event-needs').locator('summary').click();
+  const needSemoule = boss.getByTestId('event-needs').locator('[data-need-line="Semoule"]');
+  await needSemoule.getByText('→ Semoule fine (en stock 1,92 sac 5 kg)').waitFor();
+  await needSemoule.getByText('0,34 sac 5 kg').waitFor();
+  await noOverflow(boss, 'menu de la prestation');
+  await shot(boss, '13zm-menu-prestation');
+  await boss.getByRole('button', { name: 'Fermer' }).click();
+  await theo.goto(APP + '#/evenements');
+  await theo.locator('[data-event="Anniversaire de Nadia"]').click();
+  await theo.getByTestId('event-menu').locator('[data-menu-line="Taboulé oriental"]').getByText('40 portions').waitFor();
+  assert.equal(await theo.locator('#menu-add').count(), 0, "un équipier ne change pas le menu");
+  await theo.getByRole('button', { name: 'Fermer' }).click();
+  psqlLiv("delete from public.merc_orders where brand = 'comptoir' and position = 99");
+  step("sorties automatiques : la commande Mijote d'hier sort du stock, la semaine à venir compte dans Commandes, le menu d'une prestation dit ce qu'il sortira");
+
   // 13 undecies. Numéros utiles : la responsable en ajoute un, l'équipier l'appelle d'un geste.
   await ines.goto(APP + '#/numeros');
   await ines.locator('[data-contact="SAMU, urgence médicale"]').waitFor();

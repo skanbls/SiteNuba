@@ -1,13 +1,15 @@
 import { useCallback, useMemo, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { Icon } from '../components/Icon';
-import { Chips, Field, Layout, Loading, Sheet, Spinner, useToast } from '../components/ui';
+import { Chips, Field, Layout, Loading, Section, Sheet, Spinner, useToast } from '../components/ui';
 import { ProductPicker, type Picked } from '../components/ProductPicker';
-import { useMercProducts, useOrders, useProducts, useRefresh, useSuppliers } from '../lib/data';
+import { useMercProducts, useOrders, useProducts, useRefresh, useStockLinks, useStockMoves, useStockOutlook, useSuppliers, useTeam } from '../lib/data';
 import { frError, supabase } from '../lib/supabase';
 import type { Product, Supplier } from '../lib/types';
 import type { MercProduct } from '../lib/deliveries';
 import { useCan } from '../lib/rights';
+import { BASE_LABEL, baseOf, fmtBase, fmtStock, forecast, MOVE_LABEL, needsById, needsEquivalence, type Base, type OutlookProduct } from '../lib/stockOut';
+import { fmtDateShort, fmtTime } from '../lib/time';
 
 const CATEGORIES = ['Bar', 'Cave', 'Cuisine', 'Consommables'];
 export const qty = (v: number) => v.toLocaleString('fr-FR', { maximumFractionDigits: 2 });
@@ -30,6 +32,15 @@ export default function Stocks() {
   const [busy, setBusy] = useState('');
   const [edit, setEdit] = useState<Product | 'new' | null>(null);
   const closeEdit = useCallback(() => setEdit(null), []);
+  // Ce qui va sortir (commandes Mijote, prestations) : 0040.
+  const outlook = useStockOutlook(7);
+  const out = outlook.data ?? null;
+  const needs = useMemo(() => needsById(out ?? undefined), [out]);
+  const links = useStockLinks(editor && !!out);
+  const [moves, setMoves] = useState<Product | null>(null);
+  const [linkOf, setLinkOf] = useState<{ ingredient: string; unit: string } | null>(null);
+  const closeMoves = useCallback(() => setMoves(null), []);
+  const closeLink = useCallback(() => setLinkOf(null), []);
   // Ajouter un produit : on le choisit dans la mercuriale Nuba (toute l'équipe, à l'inventaire par exemple).
   const merc = useMercProducts();
   const [adding, setAdding] = useState(false);
@@ -55,6 +66,10 @@ export default function Stocks() {
     return ids;
   }, [orders.data]);
   const low = active.filter((p) => p.threshold > 0 && p.quantity < p.threshold);
+  const needOf = (p: Product) => needs.get(p.id)?.qty ?? 0;
+  // À commander : sous le seuil, ou bientôt (ce qui va sortir d'ici la fin de la période).
+  const toOrder = active.filter((p) => forecast(p, needOf(p)).low && !onOrder.has(p.id));
+  const until = out ? fmtDateShort(out.to) : '';
   const cats = ['Tous', ...Array.from(new Set(active.map((p) => p.category))).sort((a, b) => a.localeCompare(b, 'fr'))];
   const needle = search.trim().toLowerCase();
   const shown = (editor ? all : active)
@@ -97,8 +112,8 @@ export default function Stocks() {
               : <div className="stat"><div className="v">{active.filter((p) => onOrder.has(p.id)).length}</div><div className="k">en commande</div></div>}
           </div>
 
-          {low.some((p) => !onOrder.has(p.id)) && !counting && (
-            <Link className="btn pri block" to="/commandes"><Icon name="truck" />Préparer les commandes ({low.filter((p) => !onOrder.has(p.id)).length} à commander)</Link>
+          {toOrder.length > 0 && !counting && (
+            <Link className="btn pri block" to="/commandes"><Icon name="truck" />Préparer les commandes ({toOrder.length} à commander)</Link>
           )}
 
           <section className="sec">
@@ -112,7 +127,8 @@ export default function Stocks() {
             <div className="list">
               {shown.length === 0 && <p className="empty">{all.length === 0 ? (editor ? 'Aucun produit pour l\'instant. Ajoute le premier avec le bouton « Produit ».' : 'Aucun produit pour l\'instant : le gérant doit créer le catalogue.') : 'Aucun produit ne correspond.'}</p>}
               {shown.map((p) => {
-                const state: [string, string] | null = !p.active ? ['', 'Retiré'] : p.threshold > 0 && p.quantity === 0 ? ['bad', 'Rupture'] : p.threshold > 0 && p.quantity < p.threshold ? ['warn', 'Bas'] : null;
+                const need = needOf(p);
+                const state: [string, string] | null = !p.active ? ['', 'Retiré'] : p.threshold > 0 && p.quantity === 0 ? ['bad', 'Rupture'] : p.threshold > 0 && p.quantity < p.threshold ? ['warn', 'Bas'] : forecast(p, need).low ? ['warn', 'Bientôt bas'] : null;
                 return (
                   <div className="row wrap" key={p.id} data-product={p.name}>
                     <div className="grow">
@@ -123,6 +139,7 @@ export default function Stocks() {
                         {editor && mercReady && p.active && !p.merc_key && <span className="pill warn" data-hors-mercuriale>Hors mercuriale</span>}
                       </span>
                       <span className="sub">{[p.unit, p.threshold > 0 ? `seuil ${qty(p.threshold)}` : 'sans seuil', p.supplier_id ? supplierName.get(p.supplier_id) : 'sans fournisseur'].filter(Boolean).join(' · ')}</span>
+                      {p.active && need > 0 && <span className="sub" data-need={p.name}>{fmtStock(need, p.unit)} à sortir d'ici le {until}</span>}
                     </div>
                     <div className="end">
                       {!p.active ? null : counting ? (
@@ -135,6 +152,7 @@ export default function Stocks() {
                           <button type="button" disabled={busy === p.id} onClick={() => void adjust(p, 1)} aria-label={`Ajouter 1 ${p.name}`}><Icon name="plus" size={16} /></button>
                         </div>
                       )}
+                      {!counting && <button type="button" className="btn sm" onClick={() => setMoves(p)} aria-label={`Mouvements de ${p.name}`}><Icon name="list" size={16} /></button>}
                       {editor && !counting && <button type="button" className="btn sm" onClick={() => setEdit(p)} aria-label={`Modifier ${p.name}`}><Icon name="cog" size={16} /></button>}
                     </div>
                   </div>
@@ -150,10 +168,16 @@ export default function Stocks() {
                 </button>
               </div>
             )}
-            {!counting && <p className="note">Les boutons − et + ajustent le stock au fil du service. « Faire l'inventaire » sert au comptage complet. Chaque changement est enregistré avec son auteur.</p>}
+            {!counting && <p className="note">Les boutons − et + ajustent le stock au fil du service. « Faire l'inventaire » sert au comptage complet. Chaque changement est enregistré avec son auteur : touche <Icon name="list" size={14} /> pour voir les mouvements d'un produit.</p>}
           </section>
+
+          {out && !counting && (
+            <OutSection out={out} until={until} editor={editor} products={all} links={links.data ?? []} onLink={setLinkOf} />
+          )}
         </>
       )}
+      {moves && <MovesSheet product={moves} need={needs.get(moves.id)} until={until} onClose={closeMoves} />}
+      {linkOf && <LinkFlow ingredient={linkOf.ingredient} unit={linkOf.unit} products={all} merc={merc.data ?? []} onClose={closeLink} />}
       {edit && <ProductSheet product={edit} suppliers={(suppliers.data ?? []).filter((s) => s.active)} categories={Array.from(new Set([...CATEGORIES, ...all.map((p) => p.category)]))} merc={merc.data ?? []} products={all} onClose={closeEdit} />}
       {adding && (
         <ProductPicker title="Ajouter un produit de la mercuriale" products={all} merc={merc.data ?? []} mercOnly onPick={(p) => void addFromMerc(p)} onClose={() => setAdding(false)}
@@ -259,6 +283,199 @@ function ProductSheet({ product, suppliers, categories, merc, products, onClose 
           </button>
         )}
         <p className="note">{old ? "La quantité en stock se change dans la liste, avec − et +, ou par un inventaire." : 'Le produit est créé avec un stock à zéro : compte-le ensuite dans la liste.'}</p>
+      </form>
+    </Sheet>
+  );
+}
+
+/* ---------- Sorties automatiques : ce qui va sortir, ingrédients à relier (0040) ---------- */
+function OutSection({ out, until, editor, products, links, onLink }: {
+  out: NonNullable<ReturnType<typeof useStockOutlook>['data']>; until: string; editor: boolean; products: Product[];
+  links: { ingredient_key: string; ingredient: string; product_id: string | null; per_unit: number | null; per_base: '' | Base }[];
+  onLink: (x: { ingredient: string; unit: string }) => void;
+}) {
+  const toast = useToast();
+  const refresh = useRefresh();
+  const [busy, setBusy] = useState('');
+  const name = new Map(products.map((p) => [p.id, p]));
+  async function unlink(ingredient: string) {
+    setBusy(ingredient);
+    const { error } = await supabase.rpc('set_stock_link', { p_ingredient: ingredient, p_product: null });
+    setBusy('');
+    if (error) return toast(frError(error), 'bad');
+    await refresh('products');
+    toast(`« ${ingredient} » : recherche automatique`);
+  }
+  return (
+    <Section title="Sorties automatiques">
+      <p className="note">
+        {out.out_from ? `Depuis le ${fmtDateShort(out.out_from)}, l` : 'L'}es commandes Mijote et les menus des prestations sortent leurs ingrédients du stock le lendemain, d'après les fiches techniques.
+        Les livraisons validées les font entrer. Les ventes Zelty viendront ensuite.
+      </p>
+      <div className="list" data-testid="out-sources">
+        <div className="row"><span className="grow"><span className="t">Prévu d'ici le {until}</span><span className="sub">Compté dans « Bientôt bas » et dans Commandes.</span></span></div>
+        {out.sources.length === 0 && <p className="empty">Aucune commande Mijote ni prestation avec un menu.</p>}
+        {out.sources.map((s) => (
+          <div className="row" key={`${s.source}|${s.ref}`} data-out-source={s.label}>
+            <span className="grow"><span className="t" style={{ fontWeight: 500 }}>{s.label}</span><span className="sub">{fmtDateShort(s.day)}{s.source === 'prestation' ? ' · menu de la prestation' : ' · onglet PRESTATIONS'}</span></span>
+          </div>
+        ))}
+      </div>
+      {out.unlinked.length > 0 && (
+        <div className="list" data-testid="out-unlinked">
+          <div className="row"><span className="grow"><span className="t">Ingrédients sans produit du stock ({out.unlinked.length})</span>
+            <span className="sub">{editor ? "Relie-les à un produit suivi, ou dis qu'ils ne sont pas suivis : sinon ils ne sortent pas du stock." : 'Le gérant ou un responsable des stocks les relie à un produit.'}</span></span></div>
+          {out.unlinked.map((u) => (
+            <div className="row wrap" key={u.ingredient} data-unlinked={u.ingredient}>
+              <span className="grow"><span className="t" style={{ fontWeight: 500 }}>{u.ingredient}</span><span className="sub">{fmtBase(u.qty, u.unit)} pour {u.labels.join(', ')}</span></span>
+              {editor && <button type="button" className="btn sm" aria-label={`Relier ${u.ingredient}`} onClick={() => onLink({ ingredient: u.ingredient, unit: u.unit })}>Relier</button>}
+            </div>
+          ))}
+        </div>
+      )}
+      {out.problems.length > 0 && (
+        <div className="list" data-testid="out-problems">
+          <div className="row"><span className="grow"><span className="t">À régler ({out.problems.length})</span><span className="sub">Ces quantités ne sortent pas du stock tant que ce n'est pas réglé. Une fiche se corrige dans la mercuriale.</span></span></div>
+          {out.problems.map((pb) => (
+            <div className="row wrap" key={pb.text} data-problem={pb.text}>
+              <span className="grow"><span className="t" style={{ fontWeight: 500 }}>{pb.ingredient ? `« ${pb.ingredient} » : unités différentes` : pb.text}</span><span className="sub">{pb.ingredient ? `${pb.text}. ` : ''}Pour {pb.labels.join(', ')}</span></span>
+              {editor && pb.ingredient && <button type="button" className="btn sm" aria-label={`Régler ${pb.ingredient}`} onClick={() => onLink({ ingredient: pb.ingredient!, unit: pb.unit ?? '' })}>Régler</button>}
+            </div>
+          ))}
+        </div>
+      )}
+      {editor && links.length > 0 && (
+        <details className="guide" data-testid="out-links">
+          <summary>Ingrédients reliés à la main ({links.length})</summary>
+          <div className="list">
+            {links.map((l) => {
+              const p = l.product_id ? name.get(l.product_id) : null;
+              return (
+                <div className="row wrap" key={l.ingredient_key} data-link={l.ingredient}>
+                  <span className="grow"><span className="t" style={{ fontWeight: 500 }}>{l.ingredient}</span>
+                    <span className="sub">{!l.product_id ? 'Pas suivi en stock' : `→ ${p?.name ?? 'produit retiré'}${l.per_unit && l.per_base ? ` · 1 ${p?.unit || 'unité'} = ${qty(l.per_unit)} ${BASE_LABEL[l.per_base]}` : ''}`}</span></span>
+                  <button type="button" className="btn sm" disabled={busy === l.ingredient} onClick={() => void unlink(l.ingredient)}>Annuler</button>
+                </div>
+              );
+            })}
+          </div>
+        </details>
+      )}
+    </Section>
+  );
+}
+
+/* ---------- Mouvements d'un produit (toute l'équipe) ---------- */
+function MovesSheet({ product, need, until, onClose }: { product: Product; need: OutlookProduct | undefined; until: string; onClose: () => void }) {
+  const moves = useStockMoves(product.id);
+  const team = useTeam();
+  const who = new Map((team.data ?? []).map((p) => [p.id, p.first_name]));
+  const sign = (v: number) => `${v > 0 ? '+' : '−'}${qty(Math.abs(v))}`;
+  return (
+    <Sheet title={product.name} onClose={onClose}>
+      <p className="note">En stock : <b className="num">{fmtStock(product.quantity, product.unit)}</b></p>
+      {need && need.qty > 0 && (
+        <Section title={`À sortir d'ici le ${until}`}>
+          <div className="list" data-testid="moves-need">
+            {need.by.map((b, k) => (
+              <div className="row" key={k}><span className="grow"><span className="t" style={{ fontWeight: 500 }}>{b.label}</span><span className="sub">{fmtDateShort(b.day)}</span></span><span className="t num">{fmtStock(b.qty, product.unit)}</span></div>
+            ))}
+          </div>
+        </Section>
+      )}
+      <Section title="Derniers mouvements">
+        <div className="list" data-testid="moves">
+          {moves.isLoading && <Loading />}
+          {moves.error && <p className="empty err">{frError(moves.error)}</p>}
+          {moves.data?.length === 0 && <p className="empty">Aucun mouvement pour l'instant.</p>}
+          {(moves.data ?? []).map((m) => (
+            <div className="row" key={m.id} data-move={m.reason}>
+              <span className="grow">
+                <span className="t" style={{ fontWeight: 500 }}>{MOVE_LABEL[m.reason] ?? m.reason}{m.note && !['mijote', 'prestation'].includes(m.reason) ? ` · ${m.note}` : ''}</span>
+                <span className="sub">{['mijote', 'prestation'].includes(m.reason) ? `${m.note.replace(/^[^·]*·\s*/, '')} · ` : ''}{fmtDateShort(new Date(m.done_at))} à {fmtTime(m.done_at)}{m.done_by ? ` · ${who.get(m.done_by) ?? 'un ancien membre'}` : ''} · reste {qty(m.quantity_after)}</span>
+              </span>
+              <span className={`t num ${m.delta < 0 ? '' : ''}`}>{sign(m.delta)}</span>
+            </div>
+          ))}
+        </div>
+      </Section>
+    </Sheet>
+  );
+}
+
+/* ---------- Relier un ingrédient des fiches à un produit du stock ---------- */
+function LinkFlow({ ingredient, unit, products, merc, onClose }: { ingredient: string; unit: string; products: Product[]; merc: MercProduct[]; onClose: () => void }) {
+  const toast = useToast();
+  const refresh = useRefresh();
+  const [picked, setPicked] = useState<{ id: string; name: string; unit: string } | null>(null);
+  const [per, setPer] = useState('');
+  const known = baseOf(unit);
+  const [base, setBase] = useState<Base>(known || 'g');
+  const [err, setErr] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  async function save(p: { id: string; name: string }, perUnit: number | null) {
+    setBusy(true);
+    setErr('');
+    const { error } = await supabase.rpc('set_stock_link', { p_ingredient: ingredient, p_product: p.id, p_per_unit: perUnit, p_per_base: perUnit ? base : '' });
+    setBusy(false);
+    if (error) return setErr(frError(error));
+    await refresh('products');
+    toast(`« ${ingredient} » relié à ${p.name}`);
+    onClose();
+  }
+  async function ignore() {
+    setBusy(true);
+    const { error } = await supabase.rpc('set_stock_link', { p_ingredient: ingredient, p_product: null, p_ignore: true });
+    setBusy(false);
+    if (error) return toast(frError(error), 'bad');
+    await refresh('products');
+    toast(`« ${ingredient} » n'est pas suivi en stock`);
+    onClose();
+  }
+  async function pick(p: Picked) {
+    let id = p.product_id;
+    if (!id && p.merc_key) {
+      const { data, error } = await supabase.rpc('stock_add_from_merc', { p_keys: [p.merc_key] });
+      if (error) return toast(frError(error), 'bad');
+      id = (data as string[] | null)?.[0] ?? null;
+    }
+    if (!id) return toast('Ce produit ne peut pas être suivi.', 'bad');
+    const chosen = { id, name: p.name, unit: p.unit };
+    // Les unités se convertissent toutes seules (g et kg, ml et L, pièce et bouteille) : relié tout de suite.
+    if (known && !needsEquivalence(known, p.unit)) return void save(chosen, null);
+    setPicked(chosen);
+  }
+  function submit(e: FormEvent) {
+    e.preventDefault();
+    const v = num(per);
+    if (!(v > 0)) return setErr('Indique combien vaut une unité du stock.');
+    void save(picked!, v);
+  }
+
+  if (!picked) {
+    return (
+      <ProductPicker title={`Relier « ${ingredient} »`} products={products} merc={merc} onPick={(p) => void pick(p)} onClose={onClose}
+        extra={<button type="button" className="btn block" id="link-ignore" disabled={busy} onClick={() => void ignore()}>Ne pas suivre cet ingrédient en stock</button>} />
+    );
+  }
+  return (
+    <Sheet title={`Relier « ${ingredient} »`} onClose={onClose}>
+      <form className="form" onSubmit={submit}>
+        <p className="note">Les fiches comptent « {ingredient} »{known ? ` en ${BASE_LABEL[known]}` : ''} ; le stock de {picked.name} se compte en « {picked.unit || 'unité'} ». Dis combien vaut une unité du stock.</p>
+        <div className="two">
+          <Field label={`1 ${picked.unit || 'unité'} =`} hint="Un fût de 30 L : 30000 ml. Un carton de 24 bouteilles : 24 pièces.">
+            <input className="in" id="link-per" inputMode="decimal" value={per} onChange={(e) => setPer(e.target.value)} autoFocus />
+          </Field>
+          <Field label="Unité des fiches">
+            <select className="in" id="link-base" value={base} onChange={(e) => setBase(e.target.value as Base)} disabled={!!known}>
+              {(Object.keys(BASE_LABEL) as Base[]).map((b) => <option key={b} value={b}>{BASE_LABEL[b]}</option>)}
+            </select>
+          </Field>
+        </div>
+        {err && <p className="err" role="alert">{err}</p>}
+        <button className="btn pri block" disabled={busy}>{busy ? <Spinner /> : 'Relier'}</button>
+        <button type="button" className="btn block" disabled={busy} onClick={() => setPicked(null)}>Choisir un autre produit</button>
       </form>
     </Sheet>
   );

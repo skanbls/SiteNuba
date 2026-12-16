@@ -7,6 +7,7 @@ import type { DriveFile } from './driveTree';
 import type { Delivery, MercProduct } from './deliveries';
 import { supabase } from './supabase';
 import type { MercProcess } from './process';
+import type { EventNeed, MenuLineIn, Outlook, StockLink, StockMove } from './stockOut';
 import type { BookingClosure, BookingSettings, AccountantAccess, Checklist, ColdUnit, Contact, Customer, Deadline, EmailLogEntry, EmailSettings, Issue, Kiosk, NubaEvent, Procedure, ProcedureRead, Recipe, LeaveRequest, OilLog, StaffDocument, OpeningHour, Order, Product, Profile, Reservation, Shift, ShiftChange, ShiftSwap, Site, SiteWeekly, Supplier, TempReading, TimeEntry, TodayTasks, TraceItem } from './types';
 
 const ENTRY = '*, time_breaks(*), profiles(first_name, last_name), sites(name)';
@@ -244,6 +245,71 @@ export function useBookingClosures(from: string | undefined) {
       return error ? [] : ((data ?? []) as BookingClosure[]);
     },
     refetchInterval: 60_000,
+  });
+}
+
+/* ---------- Sorties de stock (0040) ---------- */
+/** Ce qui va sortir du stock (commandes Mijote, prestations). Null avant la mise à jour 0040. */
+export function useStockOutlook(days = 7) {
+  const qc = useQueryClient();
+  return useQuery({
+    queryKey: ['products', 'outlook', days],
+    retry: false,
+    refetchInterval: 5 * 60_000,
+    queryFn: async () => {
+      const { data, error } = await supabase.rpc('stock_outlook', { p_days: days });
+      if (error) return null;
+      const o = data as Outlook;
+      // La base vient de sortir du stock une commande ou une prestation terminée : on relit les quantités.
+      if (o.moved > 0) {
+        void qc.invalidateQueries({ queryKey: ['products'], exact: true });
+        void qc.invalidateQueries({ queryKey: ['products', 'moves'] });
+      }
+      return o;
+    },
+  });
+}
+/** Ingrédients reliés à la main. */
+export function useStockLinks(enabled: boolean) {
+  return useQuery({
+    queryKey: ['products', 'links'],
+    enabled,
+    retry: false,
+    queryFn: async () => {
+      const { data, error } = await supabase.from('stock_links').select('*').order('ingredient');
+      return error ? [] : ((data ?? []) as StockLink[]);
+    },
+  });
+}
+/** Derniers mouvements d'un produit. */
+export function useStockMoves(productId: string) {
+  return useQuery({
+    queryKey: ['products', 'moves', productId],
+    queryFn: async () => must<StockMove[]>(await supabase.from('stock_moves').select('*').eq('product_id', productId).order('done_at', { ascending: false }).limit(40)),
+  });
+}
+/** Le menu d'une prestation. Null avant la mise à jour 0040. */
+export function useEventMenu(eventId: string) {
+  return useQuery({
+    queryKey: ['events', 'menu', eventId],
+    retry: false,
+    queryFn: async () => {
+      const { data, error } = await supabase.from('event_menu').select('source, kind, name, qty').eq('event_id', eventId).order('position');
+      return error ? null : ((data ?? []) as MenuLineIn[]);
+    },
+  });
+}
+/** Ce que sortira le menu enregistré d'une prestation. */
+export function useEventNeeds(eventId: string, enabled: boolean) {
+  return useQuery({
+    queryKey: ['events', 'needs', eventId],
+    enabled,
+    retry: false,
+    queryFn: async () => {
+      const { data, error } = await supabase.rpc('event_stock_needs', { p_event: eventId });
+      if (error) throw error;
+      return (data ?? []) as EventNeed[];
+    },
   });
 }
 

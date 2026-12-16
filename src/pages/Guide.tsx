@@ -142,7 +142,9 @@ const PARTS: Part[] = [
       <ol>
         <li><b>Stocks</b> : touche <b>−</b> quand tu prends un produit, <b>+</b> quand tu en ranges. <B>Faire l'inventaire</B> sert à tout recompter.</li>
         <li>Un produit manque dans la liste ? Touche <B>Produit</B> et choisis-le dans la mercuriale Nuba : son nom, son unité d'achat (kg, L, pièce) et son fournisseur viennent de la mercuriale.</li>
-        <li>Un produit sous son seuil apparaît dans <b>Commandes</b>, chez son fournisseur.</li>
+        <li>Les commandes Mijote et les menus des prestations sortent leurs ingrédients du stock tout seuls, le lendemain, d'après les fiches techniques. Sous chaque produit, tu vois ce qui va sortir dans la semaine ; « Bientôt bas » prévient avant qu'il manque.</li>
+        <li>La petite liste à droite d'un produit montre ses derniers mouvements : qui l'a changé, livraison, inventaire, commande Mijote, prestation.</li>
+        <li>Un produit sous son seuil, ou qui le sera avec ce qui va sortir, apparaît dans <b>Commandes</b>, chez son fournisseur.</li>
         <li>Pour commander : <B>Préparer la commande</B>, ajuste les quantités, puis envoie-la (texte à copier, e-mail ou WhatsApp).</li>
       </ol>
     ),
@@ -185,6 +187,7 @@ const PARTS: Part[] = [
         <li>Privatisations, soirées, concerts, expositions, prestations extérieures : ouvre un événement pour lire son déroulé et voir son affiche.</li>
         <li>Les soirées, l'exposition et les rendez-vous de <b>Chaque semaine</b> viennent du fichier du site web : ils arrivent tout seuls et se modifient dans le fichier.</li>
         <li>Coche les choses à préparer au fur et à mesure.</li>
+        <li>Une prestation peut avoir un <b>menu</b> (plats, boissons, fiches Mijote, avec leurs portions) : ses ingrédients sortent du stock le lendemain, si l'acompte est reçu ou la prestation confirmée. <B>Ce que ce menu sortira du stock</B> le détaille.</li>
         <li>Un client te parle d'une privatisation : touche <B>Demande</B> pour la noter. Le gérant le rappelle.</li>
         <li>Un groupe qui ne prend pas toute la salle n'est pas un événement : c'est une réservation. Si une demande de privatisation arrive pour une simple grande table, le gérant (ou le responsable des événements) ouvre l'événement et touche <B>Pas toute la salle ? En faire une réservation</B>.</li>
       </ol>
@@ -305,6 +308,7 @@ const PARTS: Part[] = [
         <li><b>Planning</b> : <B>Service</B> pour planifier, <B>Recopier la semaine précédente</B>, et les demandes de congé et d'échange à accepter. Le planning peut aussi venir de l'onglet « Planning équipe » de ton fichier tableau de bord : le script Google l'envoie toutes les dix minutes, et chacun est prévenu des changements. <B>Qui afficher</B> (dans Vue de la semaine) retire une personne du planning de l'équipe, sans toucher à ses services. Pour une coupure (midi puis soir), touche <B>Ajouter une coupure</B> en créant le service, ou le petit « + » sous un service déjà posé : la personne a alors deux services le même jour.</li>
         <li><b>Notifications de l'appli</b> (Administration) : à installer une fois dans Supabase en suivant les étapes de <B>Installer</B>. Ensuite, chacun les active dans Mon compte.</li>
         <li><b>Livraisons et stocks</b> : le catalogue vient de l'onglet PRIX INGREDIENTS de la mercuriale Nuba (par le script Google). Dans Administration, « Livraisons et stocks » explique comment activer la lecture des bons ; tu reçois un e-mail à chaque écart de livraison.</li>
+        <li><b>Sorties automatiques</b> (Stocks) : un ingrédient des fiches qui n'a pas le même nom qu'un produit suivi se relie une fois avec <B>Relier</B> ; si l'unité diffère (un fût, un carton), dis combien il vaut (1 fût = 30000 ml). <B>Ne pas suivre cet ingrédient en stock</B> pour le sel, l'eau… Dans un événement, <B>Ajouter une fiche</B> compose le menu de la prestation ; laisse-le vide si elle passe en caisse article par article.</li>
         <li><b>Fermeture de caisse</b> : rubrique <B>Historique</B> pour revoir chaque soir, corriger une fermeture et exporter le mois. Le tableau de bord montre le CA, les couverts, le ticket moyen et les écarts. L'accès « Caisse » se confie à un responsable.</li>
         <li><b>Caisse automatique</b> (Administration) : à installer une fois en suivant les étapes de <B>Installer</B> (clés Zelty et Yavin au coffre de Supabase, fonction « caisse »). Ensuite, l'équipe ne compte que les espèces, et chaque matin le script Google recopie la veille dans « Ventes du jour » de ton fichier tableau de bord. Dans <B>Réglages</B> : le fond de caisse habituel, la sorte de chaque moyen de paiement de Zelty, et <B>Lire ce jour</B> pour vérifier un jour passé.</li>
       </ul>
