@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { lineFlags, linesTotal, prodKey, scanErrorText, searchProducts, type DeliveryLine } from './deliveries';
+import { autoState, fmtLeft, isFee, lineFlags, linesTotal, prodKey, scanErrorText, searchProducts, type DeliveryLine } from './deliveries';
 
 const line = (o: Partial<DeliveryLine>): DeliveryLine => ({ label: '', product_id: 'p1', merc_key: null, quantity: 1, unit: '', unit_price: null, lot: '', use_by: null, ordered: null, skip: false, source: 'scan', ...o });
 
@@ -35,5 +35,24 @@ describe('réception des livraisons', () => {
     expect(scanErrorText('Lecture refusée (400) : Your credit balance is too low to access the Anthropic API.')).toMatch(/Plus de crédit/);
     expect(scanErrorText('Le service de lecture est occupé : réessaie dans une minute.')).toBe('Le service de lecture est occupé : réessaie dans une minute.');
     expect(scanErrorText(null)).toBe('');
+  });
+  it('réception automatique : où elle en est, et ce qui sera laissé de côté', () => {
+    const d = { status: 'draft' as const, scan_status: 'done' as const, auto_off: false, auto_in: 95 };
+    expect(autoState(d)).toBe('armed');
+    expect(autoState({ ...d, scan_status: 'pending', auto_in: null })).toBe('reading');
+    expect(autoState({ ...d, auto_off: true })).toBeNull();
+    expect(autoState({ ...d, auto_in: null })).toBeNull();
+    expect(autoState({ ...d, status: 'done' })).toBeNull();
+    expect(autoState({ ...d, auto_off: undefined })).toBeNull();   // base pas encore passée à la 0041
+    expect(fmtLeft(125)).toBe('2 min 05 s');
+    expect(fmtLeft(45)).toBe('45 s');
+    expect(fmtLeft(-3)).toBe('0 s');
+    // Comme _delivery_fee() dans la base.
+    for (const f of ['Frais de port', 'TRANSPORT', 'Éco-participation', 'Consigne fût 30 L', 'Remise 5 %', 'Frais de livraison']) expect(isFee(f)).toBe(true);
+    for (const f of ['Bière consignée 33cl', 'Porto rouge', 'Crème fraîche', 'Palette de porc', null]) expect(isFee(f)).toBe(false);
+    const t = (o: Partial<DeliveryLine>) => lineFlags(line(o), '2026-11-25', null, false, true).map((f) => f.text);
+    expect(t({ product_id: null, label: 'FROMAGE MYSTERE' })).toEqual(['Pas trouvé : ne sera pas entré en stock']);
+    expect(t({ product_id: null, label: 'Frais de port' })).toEqual(['Pas suivi en stock']);
+    expect(lineFlags(line({ product_id: null, skip: true, unmatched: true }), '2026-11-25').map((f) => f.text)).toEqual(['Pas trouvé : pas entré en stock']);
   });
 });

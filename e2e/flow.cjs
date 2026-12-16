@@ -1766,7 +1766,7 @@ async function main() {
   await noOverflow(theo, 'livraisons');
   await shot(theo, '13zl-livraisons');
   await theo.setInputFiles('#bl-photo', { name: 'bl.png', mimeType: 'image/png', buffer: Buffer.from(pixel.split(',')[1], 'base64') });
-  await theo.locator('[data-scan="pending"]').waitFor();
+  await theo.locator('[data-scan="pending"]').getByText(/Tu peux fermer l'appli/).waitFor();
   const asked = JSON.parse(psqlLiv("select body from net.sent where url = 'https://api.anthropic.com/v1/messages' order by id desc limit 1"));
   assert.equal(asked.model, 'claude-haiku-5-5');
   assert.match(asked.messages[0].content[1].text, /Carottes test \| kg \| Primeur Test/, 'la mercuriale accompagne la photo');
@@ -1781,32 +1781,65 @@ async function main() {
     ] }) }] });
   psqlLiv(`insert into net._http_response (id, status_code, content) select max(id), 200, '${answer.replace(/'/g, "''")}' from net.sent where url = 'https://api.anthropic.com/v1/messages'`);
   await theo.locator('[data-scan="done"]').waitFor({ timeout: 15_000 });
+  // 0041 : rien à vérifier, la réception se valide toute seule deux minutes plus tard.
+  const armed = theo.locator('[data-auto="armed"]');
+  await armed.getByText('Bon lu : la réception se valide toute seule').waitFor();
+  await armed.locator('[data-auto-left]').getByText(/^dans (2 min|1 min) /).waitFor();
   const lines = theo.getByTestId('delivery-lines');
   await lines.locator('[data-line="Carottes test"]').getByText('Prix +13 %').waitFor();
   await lines.locator('[data-line="Crème liquide test"]').getByText(/^DLC /).waitFor();
-  await lines.locator('[data-line="Frais de livraison"] .pill', { hasText: 'Produit à choisir' }).waitFor();
+  await lines.locator('[data-line="Frais de livraison"] .pill', { hasText: 'Pas suivi en stock' }).waitFor();
   assert.equal(await theo.inputValue('#bl-number'), 'BL-2026-118');
+  assert.equal(await theo.getByRole('button', { name: 'Valider la réception' }).count(), 0, 'rien à valider à la main');
+  assert.equal(await lines.getByRole('textbox').first().getAttribute('readonly'), '', 'les quantités lues ne se touchent pas pendant le compte à rebours');
+  await noOverflow(theo, 'livraison lue');
   await shot(theo, '13zl-livraison-lue');
-  await theo.getByRole('button', { name: 'Valider la réception' }).click();
-  await see(theo, 'Chaque ligne livrée doit être reliée');
-  await theo.getByRole('button', { name: 'Modifier la ligne Frais de livraison' }).click();
-  await theo.locator('#line-skip').check();
-  await theo.getByRole('button', { name: 'OK', exact: true }).click();
-  await theo.fill('#rec-temp', '4');
-  await theo.getByRole('button', { name: 'Valider la réception' }).click();
+  await theo.getByRole('button', { name: 'Valider maintenant' }).click();
   await see(theo, 'Livraison réceptionnée, stock mis à jour');
+  await theo.locator('[data-done]').getByText(/toute seule, d'après la photo de Théo/).waitFor();
   const issues = theo.getByTestId('delivery-issues');
   await issues.locator('[data-issue="price"]').getByText('Prix en hausse de 13 % par rapport à la mercuriale').waitFor();
   await issues.locator('[data-issue="use_by"]').waitFor();
-  await noOverflow(theo, 'livraison validée');
   assert.equal(psqlLiv("select string_agg(name || '=' || quantity, ', ' order by name) from public.products where merc_key in ('carottes test', 'creme liquide test')"),
     'Carottes test=13.00, Crème liquide test=6.00', 'le stock suit la livraison');
-  assert.equal(psqlLiv("select count(*) from public.email_outbox where kind = 'livraison' and subject = 'Livraison Primeur Test : 2 écart(s)'"), '1', 'le gérant est prévenu');
+  assert.equal(psqlLiv("select count(*) from public.email_outbox where kind = 'livraison' and subject = 'Livraison Primeur Test : 2 écart(s)' and body like 'Réception automatique%'"), '1', 'le gérant est prévenu');
+  // Après coup : les carottes étaient 12 kg (mal lues), et la température se note.
+  await theo.getByRole('button', { name: 'Corriger la ligne Carottes test' }).click();
+  await theo.fill('#fix-qty', '12');
+  await theo.getByRole('button', { name: 'Enregistrer la correction' }).click();
+  await see(theo, 'Ligne corrigée, stock mis à jour');
+  await issues.locator('[data-issue="total"]').getByText(/Total du bon 48,80/).waitFor();   // le bon ne colle plus : le gérant le voit
+  await theo.fill('#rec-temp', '4');
+  await theo.getByRole('button', { name: 'Enregistrer le contrôle' }).click();
+  await see(theo, 'Contrôle enregistré');
+  await theo.locator('[data-done]').getByText(/4 °C/).waitFor();
+  await noOverflow(theo, 'livraison validée');
+  await shot(theo, '13zl-livraison-validee');
+  assert.equal(psqlLiv("select quantity || ' ' || (select count(*) from public.stock_moves m where m.product_id = p.id and m.note like '%(correction)') from public.products p where merc_key = 'carottes test'"),
+    '15.00 1', 'la correction suit dans le stock');
+  // Un deuxième bon : Théo préfère vérifier avant de valider.
+  await theo.getByRole('button', { name: 'Toutes les livraisons' }).click();
+  await theo.setInputFiles('#bl-photo', { name: 'bl2.png', mimeType: 'image/png', buffer: Buffer.from(pixel.split(',')[1], 'base64') });
+  await theo.locator('[data-scan="pending"]').waitFor();
+  const answer2 = JSON.stringify({ stop_reason: 'end_turn', content: [{ type: 'text', text: JSON.stringify({
+    readable: true, supplier: 'Primeur Test', bl_number: 'BL-2026-119', bl_date: '2026-11-26', total_ht: 3, remarks: '',
+    lines: [{ label: 'CAROTTES VRAC', product: 'Carottes test', quantity: 2, unit: 'kg', unit_price: 1.5, lot: '', use_by: '' }] }) }] });
+  psqlLiv(`insert into net._http_response (id, status_code, content) select max(id), 200, '${answer2.replace(/'/g, "''")}' from net.sent where url = 'https://api.anthropic.com/v1/messages'`);
+  await theo.locator('[data-auto="armed"]').waitFor({ timeout: 15_000 });
+  await theo.getByRole('button', { name: "Je vérifie d'abord" }).click();
+  await theo.getByLabel('Quantité reçue de Carottes test').fill('3');
+  assert.equal(await theo.locator('[data-auto="armed"]').count(), 0, 'plus de compte à rebours');
+  await theo.getByRole('button', { name: 'Valider la réception' }).click();
+  await see(theo, 'Livraison réceptionnée, stock mis à jour');
+  await theo.locator('[data-done]').getByText(/Réceptionnée\s+par Théo/).waitFor();
+  assert.equal(psqlLiv("select quantity || ' ' || (select bool_or(auto) from public.deliveries where bl_number = 'BL-2026-119') from public.products where merc_key = 'carottes test'"),
+    '18.00 false', 'vérifiée à la main : 15 + 3');
   psqlLiv("delete from vault.decrypted_secrets where name = 'anthropic_api_key'");
-  // Le gérant retrouve la livraison et ses écarts.
+  // Le gérant retrouve les livraisons et leurs écarts.
   await boss.goto(APP + '#/livraisons');
-  await boss.locator('[data-delivery="Primeur Test"]').getByText('2 écarts').waitFor();
-  step("stocks reliés à la mercuriale Nuba : inventaire depuis la mercuriale ; le bon de livraison photographié est lu, vérifié, validé, et le stock suit");
+  await boss.locator('[data-delivery="Primeur Test"]').first().getByText(/BL BL-2026-119/).waitFor();
+  await boss.locator('[data-delivery="Primeur Test"]').filter({ hasText: 'BL-2026-118' }).getByText('3 écarts').waitFor();
+  step("stocks reliés à la mercuriale Nuba : inventaire depuis la mercuriale ; le bon de livraison photographié est lu et réceptionné tout seul, corrigé après coup, et le stock suit");
 
   // 13 decies quinquies. Sorties automatiques : les commandes Mijote et le menu d'une prestation sortent leurs ingrédients du stock.
   await boss.goto(APP + '#/stocks');

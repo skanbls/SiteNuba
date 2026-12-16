@@ -5,7 +5,7 @@ import { Icon } from '../components/Icon';
 import { ProductPicker, type Picked } from '../components/ProductPicker';
 import { Field, Layout, Loading, Section, Sheet, Spinner, useToast } from '../components/ui';
 import { useDeliveries, useMercProducts, useOrders, useProducts, useSuppliers } from '../lib/data';
-import { fmtQty, lineFlags, lineName, linesTotal, lineUnit, scanErrorText, type Delivery, type DeliveryLine, type MercProduct } from '../lib/deliveries';
+import { autoState, fmtLeft, fmtQty, lineFlags, lineName, linesTotal, lineUnit, scanErrorText, type Delivery, type DeliveryLine, type MercProduct } from '../lib/deliveries';
 import type { Product } from '../lib/types';
 import { resizePhoto } from '../lib/process';
 import { frError, supabase } from '../lib/supabase';
@@ -24,7 +24,8 @@ async function photoB64(file: Blob): Promise<{ mime: string; data: string }> {
 }
 
 /**
- * Livraisons : la photo du bon, sa lecture, la vérification et la validation qui met le stock à jour.
+ * Livraisons : la photo du bon, sa lecture, et la réception qui met le stock à jour. Depuis la 0041, la réception
+ * se valide toute seule deux minutes après la lecture (même appli fermée) ; « Je vérifie d'abord » repasse à la main.
  * Toute l'équipe, sur l'iPad (code PIN) comme sur le téléphone.
  */
 export default function Deliveries() {
@@ -96,7 +97,7 @@ function DeliveryHome({ onOpen }: { onOpen: (id: string) => void }) {
       <div className="hero" data-testid="delivery-start">
         <p>Une livraison arrive ?</p>
         <p className="big" style={{ fontSize: 22 }}>Photographie le bon de livraison</p>
-        <p>L'appli le lit, retrouve les produits et la commande, et montre ce qui ne colle pas.</p>
+        <p>C'est tout : l'appli lit le bon (numéro, date, quantités, prix, lots), met le stock à jour et le compare à la commande. Le gérant est prévenu s'il manque quelque chose.</p>
         <label className="btn" style={{ position: 'relative' }}>
           {busy ? <Spinner /> : <><Icon name="cam" />Photographier le bon</>}
           <input id="bl-photo" type="file" accept="image/*" capture="environment" disabled={busy}
@@ -128,13 +129,16 @@ function DeliveryHome({ onOpen }: { onOpen: (id: string) => void }) {
       {drafts.length > 0 && (
         <Section title="À finir">
           <div className="list">
-            {drafts.map((d) => (
-              <button type="button" className="row" key={d.id} data-delivery={d.supplier_name || 'Livraison'} onClick={() => onOpen(d.id)}>
-                <span className="grow"><span className="t">{d.supplier_name || 'Fournisseur à préciser'}</span>
-                  <span className="sub">Commencée {fmtDayLong(d.created_at)} à {fmtTime(d.created_at)}{d.scan_status === 'pending' ? ' · lecture en cours' : ''}</span></span>
-                <span className="end"><span className="pill warn">À valider</span><span className="chev"><Icon name="chev" size={18} /></span></span>
-              </button>
-            ))}
+            {drafts.map((d) => {
+              const auto = d.auto_off === false && (d.scan_status === 'pending' || !!d.auto_after);
+              return (
+                <button type="button" className="row" key={d.id} data-delivery={d.supplier_name || 'Livraison'} onClick={() => onOpen(d.id)}>
+                  <span className="grow"><span className="t">{d.supplier_name || 'Fournisseur à préciser'}</span>
+                    <span className="sub">Commencée {fmtDayLong(d.created_at)} à {fmtTime(d.created_at)}{d.scan_status === 'pending' ? ' · lecture en cours' : auto ? ' · se valide toute seule' : ''}</span></span>
+                  <span className="end">{auto ? <span className="pill info">En cours</span> : <span className="pill warn">À valider</span>}<span className="chev"><Icon name="chev" size={18} /></span></span>
+                </button>
+              );
+            })}
           </div>
         </Section>
       )}
@@ -145,7 +149,7 @@ function DeliveryHome({ onOpen }: { onOpen: (id: string) => void }) {
           {done.map((d) => (
             <button type="button" className="row" key={d.id} data-delivery={d.supplier_name || 'Livraison'} onClick={() => onOpen(d.id)}>
               <span className="grow"><span className="t">{d.supplier_name || 'Fournisseur'}</span>
-                <span className="sub">{d.received_at ? `${fmtDayLong(d.received_at)} à ${fmtTime(d.received_at)}` : ''}{d.bl_number ? ` · BL ${d.bl_number}` : ''}</span></span>
+                <span className="sub">{d.received_at ? `${fmtDayLong(d.received_at)} à ${fmtTime(d.received_at)}` : ''}{d.bl_number ? ` · BL ${d.bl_number}` : ''}{d.auto ? " · d'après la photo" : ''}</span></span>
               <span className="end">
                 {d.ok === false ? <span className="pill bad">Problème</span> : d.issues.length > 0 ? <span className="pill warn">{d.issues.length} écart{d.issues.length > 1 ? 's' : ''}</span> : <span className="pill ok">Conforme</span>}
                 <span className="chev"><Icon name="chev" size={18} /></span>
@@ -173,7 +177,12 @@ function DeliveryView({ id, onBack }: { id: string; onBack: () => void }) {
       if (error) throw error;
       return data as Delivery;
     },
-    refetchInterval: (query) => ((query.state.data as Delivery | undefined)?.scan_status === 'pending' ? 2500 : false),
+    // Pendant la lecture, toutes les 2,5 s ; pendant le compte à rebours, la base peut valider d'elle-même.
+    refetchInterval: (query) => {
+      const x = query.state.data as Delivery | undefined;
+      if (x?.scan_status === 'pending') return 2500;
+      return x && autoState(x) === 'armed' ? 15_000 : false;
+    },
   });
   const d = q.data;
   const [lines, setLines] = useState<DeliveryLine[]>([]);
@@ -188,20 +197,40 @@ function DeliveryView({ id, onBack }: { id: string; onBack: () => void }) {
   const [editing, setEditing] = useState<number | 'new' | null>(null);
   const [page, setPage] = useState<{ n: number; src: string } | null>(null);
   const [confirmDrop, setConfirmDrop] = useState(false);
-  const stamp = d ? `${d.scan_status}|${d.lines.length}|${d.status}|${d.pages}` : '';
+  const [fixing, setFixing] = useState<number | null>(null);
+  const stamp = d ? `${d.scan_status}|${d.lines.length}|${d.status}|${d.pages}|${d.lines.map((l) => `${l.quantity}${l.product_id}${l.skip}`).join()}` : '';
+  const wasDraft = useRef(false);
 
   // Ce que la base renvoie (lecture du bon, enregistrement) remplace la saisie tant qu'elle n'a pas été modifiée.
   useEffect(() => {
     if (!d || dirty) return;
     setLines(d.lines.map((l) => ({ ...l, quantity: l.quantity === null ? null : Number(l.quantity), unit_price: l.unit_price === null ? null : Number(l.unit_price), ordered: l.ordered === null ? null : Number(l.ordered) })));
     setMeta({ bl_number: d.bl_number, bl_date: d.bl_date ?? '', bl_total_ht: str(d.bl_total_ht) });
+    if (d.status === 'done') { setOk(d.ok === false ? 'non' : 'oui'); setTemp(str(d.temp)); setNote(d.note); }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [stamp]);
+
+  // Validée par la base pendant que la page est ouverte : le stock et les commandes ont changé.
+  useEffect(() => {
+    if (!d) return;
+    if (d.status === 'done' && wasDraft.current) {
+      void qc.invalidateQueries({ queryKey: ['products'] });
+      void qc.invalidateQueries({ queryKey: ['orders'] });
+      void qc.invalidateQueries({ queryKey: ['deliveries'] });
+    }
+    wasDraft.current = d.status === 'draft';
+  }, [d?.status, qc]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const prodMap = useMemo(() => new Map((products.data ?? []).map((p) => [p.id, p])), [products.data]);
   if (q.isLoading) return <Loading />;
   if (q.error || !d) return <div className="list"><p className="empty err">{frError(q.error)}</p></div>;
   const draft = d.status === 'draft';
+  const auto = autoState(d);
+  const editable = draft && !auto;
+  // Après la réception (0041) : corriger une ligne pendant 7 jours, noter le contrôle pendant 2 jours.
+  const age = d.received_at ? Date.now() - Date.parse(d.received_at) : Infinity;
+  const fixable = !draft && d.auto_off !== undefined && age < 7 * 86400_000;
+  const reportable = !draft && d.auto_off !== undefined && age < 2 * 86400_000;
   const today = serviceDay();
   const total = linesTotal(lines);
   const blTotal = num(meta.bl_total_ht);
@@ -288,6 +317,53 @@ function DeliveryView({ id, onBack }: { id: string; onBack: () => void }) {
     toast('Livraison réceptionnée, stock mis à jour');
   }
 
+  // Réception automatique : « Valider maintenant » (force), ou la fin du compte à rebours.
+  async function finish(force: boolean) {
+    setBusy('finish');
+    const { data, error } = await supabase.rpc('delivery_finish', { p_id: id, p_force: force });
+    setBusy('');
+    if (error) return toast(frError(error), 'bad');
+    const r = data as Delivery;
+    qc.setQueryData(['delivery', id], r);
+    if (r.status === 'done') {
+      await qc.invalidateQueries({ queryKey: ['products'] });
+      await qc.invalidateQueries({ queryKey: ['orders'] });
+      await qc.invalidateQueries({ queryKey: ['deliveries'] });
+      toast('Livraison réceptionnée, stock mis à jour');
+    }
+  }
+
+  async function hold() {
+    setBusy('hold');
+    const { data, error } = await supabase.rpc('delivery_hold', { p_id: id });
+    setBusy('');
+    if (error) return toast(frError(error), 'bad');
+    qc.setQueryData(['delivery', id], data as Delivery);
+  }
+
+  async function report() {
+    setErr('');
+    const t = num(temp);
+    if (t !== null && Number.isNaN(t)) return setErr('Vérifie la température.');
+    setBusy('report');
+    const { data, error } = await supabase.rpc('delivery_report', { p_id: id, p_ok: ok === 'oui', p_temp: t, p_note: note });
+    setBusy('');
+    if (error) return setErr(frError(error));
+    qc.setQueryData(['delivery', id], data as Delivery);
+    await qc.invalidateQueries({ queryKey: ['deliveries'] });
+    await qc.invalidateQueries({ queryKey: ['orders'] });
+    toast(ok === 'oui' ? 'Contrôle enregistré' : 'Problème signalé au gérant');
+  }
+
+  async function fixed(r: Delivery) {
+    setFixing(null);
+    qc.setQueryData(['delivery', id], r);
+    await qc.invalidateQueries({ queryKey: ['products'] });
+    await qc.invalidateQueries({ queryKey: ['orders'] });
+    await qc.invalidateQueries({ queryKey: ['deliveries'] });
+    toast('Ligne corrigée, stock mis à jour');
+  }
+
   async function drop() {
     const { error } = await supabase.rpc('delivery_delete', { p_id: id });
     if (error) return toast(frError(error), 'bad');
@@ -311,9 +387,13 @@ function DeliveryView({ id, onBack }: { id: string; onBack: () => void }) {
       {!draft && (
         <p className="note" data-done>
           {d.ok === false ? <span className="pill bad">Problème signalé</span> : <span className="pill ok">Réceptionnée</span>}{' '}
-          par {d.received_by_name ?? "l'équipe"}{d.received_at ? `, ${fmtDayLong(d.received_at)} à ${fmtTime(d.received_at)}` : ''}{d.temp !== null ? ` · ${str(d.temp)} °C` : ''}.
+          {d.auto ? "toute seule, d'après la photo de " : 'par '}{d.received_by_name ?? "l'équipe"}{d.received_at ? `, ${fmtDayLong(d.received_at)} à ${fmtTime(d.received_at)}` : ''}{d.temp !== null ? ` · ${str(d.temp)} °C` : ''}.
           {d.note ? ` ${d.note}` : ''}
         </p>
+      )}
+      {auto === 'armed' && <AutoPanel d={d} fetchedAt={q.dataUpdatedAt} busy={!!busy} onFinish={(force) => void finish(force)} onHold={() => void hold()} />}
+      {draft && !auto && d.auto_error && (
+        <p className="err" data-auto="error">La réception ne s'est pas faite toute seule : {d.auto_error} Vérifie les lignes, puis touche « Valider la réception ».</p>
       )}
       {!draft && d.issues.length > 0 && (
         <div className="list" data-testid="delivery-issues">
@@ -335,26 +415,33 @@ function DeliveryView({ id, onBack }: { id: string; onBack: () => void }) {
             <label className="btn sm" style={{ position: 'relative' }}>
               {busy === 'photo' ? <Spinner /> : <><Icon name="cam" size={16} />{d.pages ? 'Ajouter une page' : 'Photographier le bon'}</>}
               <input id="bl-page" type="file" accept="image/*" capture="environment" disabled={!!busy} onChange={(e) => void addPhoto(e)}
+                // Une page de plus pendant le compte à rebours : la validation attend la nouvelle lecture.
+                onClick={() => { if (auto === 'armed') void supabase.rpc('delivery_wait', { p_id: id }); }}
                 style={{ position: 'absolute', inset: 0, opacity: 0, cursor: 'pointer' }} />
             </label>
           )}
         </div>
-        {d.scan_status === 'pending' && <p className="note" data-scan="pending"><Spinner /> Lecture du bon en cours… (de 10 à 40 secondes)</p>}
+        {d.scan_status === 'pending' && (
+          <p className="note" data-scan="pending"><Spinner /> Lecture du bon en cours… (de 10 à 40 secondes){auto === 'reading' ? ". Tu peux fermer l'appli : la réception se fera toute seule." : ''}</p>
+        )}
+        {auto === 'reading' && (
+          <button type="button" className="link" style={{ alignSelf: 'flex-start' }} disabled={!!busy} onClick={() => void hold()}>Je préfère vérifier moi-même avant de valider</button>
+        )}
         {d.scan_status === 'error' && <p className="err" data-scan="error">{scanErrorText(d.scan_error)}</p>}
-        {d.scan_status === 'done' && <p className="note" data-scan="done">Bon lu : vérifie chaque ligne avant de valider.{d.scan_note ? ` Remarque : ${d.scan_note}` : ''}</p>}
+        {d.scan_status === 'done' && <p className="note" data-scan="done">{editable ? 'Bon lu : vérifie chaque ligne avant de valider.' : 'Bon lu.'}{d.scan_note ? ` Remarque : ${d.scan_note}` : ''}</p>}
         {notice && <p className="note" data-scan="unavailable">{notice}</p>}
         {!notice && draft && d.pages > 0 && d.scan_status === 'none' && <p className="note">Le bon n'a pas encore été lu : touche « Lire le bon », ou ajoute les produits livrés à la main.</p>}
-        {draft && d.pages > 0 && d.scan_status !== 'pending' && (
+        {editable && d.pages > 0 && d.scan_status !== 'pending' && (
           <button type="button" className="btn sm" style={{ alignSelf: 'flex-start' }} disabled={!!busy} onClick={() => void scan()}>
             {busy === 'scan' ? <Spinner /> : d.scan_status === 'none' ? 'Lire le bon' : 'Relire le bon'}
           </button>
         )}
         <div className="two">
-          <Field label="N° du bon"><input className="in" id="bl-number" value={meta.bl_number} readOnly={!draft} onChange={(e) => { setDirty(true); setMeta((m) => ({ ...m, bl_number: e.target.value })); }} /></Field>
-          <Field label="Date du bon"><input className="in" id="bl-date" type="date" value={meta.bl_date} readOnly={!draft} onChange={(e) => { setDirty(true); setMeta((m) => ({ ...m, bl_date: e.target.value })); }} /></Field>
+          <Field label="N° du bon"><input className="in" id="bl-number" value={meta.bl_number} readOnly={!editable} onChange={(e) => { setDirty(true); setMeta((m) => ({ ...m, bl_number: e.target.value })); }} /></Field>
+          <Field label="Date du bon"><input className="in" id="bl-date" type="date" value={meta.bl_date} readOnly={!editable} onChange={(e) => { setDirty(true); setMeta((m) => ({ ...m, bl_date: e.target.value })); }} /></Field>
         </div>
         <Field label="Total HT du bon" hint={`Total des lignes : ${euro(total)}`}>
-          <input className="in num" id="bl-total" inputMode="decimal" value={meta.bl_total_ht} readOnly={!draft} onChange={(e) => { setDirty(true); setMeta((m) => ({ ...m, bl_total_ht: e.target.value })); }} />
+          <input className="in num" id="bl-total" inputMode="decimal" value={meta.bl_total_ht} readOnly={!editable} onChange={(e) => { setDirty(true); setMeta((m) => ({ ...m, bl_total_ht: e.target.value })); }} />
         </Field>
         {blTotal !== null && !Number.isNaN(blTotal) && total > 0 && Math.abs(blTotal - total) > 1 && <p className="note" data-total-gap><span className="pill warn">Total</span> Le total du bon ne correspond pas aux lignes : une ligne manque ou une quantité est fausse.</p>}
       </Section>
@@ -365,30 +452,54 @@ function DeliveryView({ id, onBack }: { id: string; onBack: () => void }) {
           {lines.map((l, i) => {
             const name = lineName(l);
             const p = l.product_id ? prodMap.get(l.product_id) : undefined;
-            const flags = lineFlags(l, today, p?.unit_price || null, !!d.order_id);
+            const flags = lineFlags(l, today, p?.unit_price || null, !!d.order_id, !!auto);
             return (
               <div className="row wrap" key={i} data-line={name || l.label}>
                 <div className="grow">
-                  <span className="t">{name || <span style={{ color: 'var(--bad)' }}>Produit à choisir</span>}</span>
-                  <span className="sub">{[l.label && name && l.label.toLowerCase() !== name.toLowerCase() ? `Sur le bon : ${l.label}` : !name ? l.label : '',
+                  <span className="t">{name || (editable || !l.label ? <span style={{ color: editable ? 'var(--bad)' : undefined }}>{editable ? 'Produit à choisir' : 'Ligne du bon'}</span> : l.label)}</span>
+                  <span className="sub">{[l.label && name && l.label.toLowerCase() !== name.toLowerCase() ? `Sur le bon : ${l.label}` : !name && editable ? l.label : '',
                     l.unit_price !== null ? `${euro(l.unit_price)} HT` : '', l.lot ? `lot ${l.lot}` : '', l.merc_key && !l.product_id ? 'sera suivi en stock' : ''].filter(Boolean).join(' · ')}</span>
                   {flags.length > 0 && <span className="sub" style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 4 }}>{flags.map((f) => <span key={f.text} className={`pill ${f.tone}`}>{f.text}</span>)}</span>}
                 </div>
                 <div className="end">
-                  <input className="in qty num" inputMode="decimal" aria-label={`Quantité reçue de ${name || l.label}`} value={l.quantity === null ? '' : str(l.quantity)} readOnly={!draft}
+                  <input className="in qty num" inputMode="decimal" aria-label={`Quantité reçue de ${name || l.label}`} value={l.quantity === null ? '' : str(l.quantity)} readOnly={!editable}
                     onChange={(e) => edit(i, { quantity: num(e.target.value) })} placeholder={l.ordered !== null ? fmtQty(l.ordered) : '0'} />
                   <span className="sub" style={{ minWidth: 34 }}>{lineUnit(l)}</span>
-                  {draft && <button type="button" className="btn sm" aria-label={`Modifier la ligne ${name || l.label}`} onClick={() => setEditing(i)}><Icon name="cog" size={16} /></button>}
+                  {editable && <button type="button" className="btn sm" aria-label={`Modifier la ligne ${name || l.label}`} onClick={() => setEditing(i)}><Icon name="cog" size={16} /></button>}
+                  {fixable && l.id && <button type="button" className="btn sm" aria-label={`Corriger la ligne ${name || l.label}`} onClick={() => setFixing(i)}><Icon name="cog" size={16} /></button>}
                 </div>
               </div>
             );
           })}
         </div>
-        {draft && <button type="button" className="btn sm" style={{ alignSelf: 'flex-start' }} onClick={() => setEditing('new')}><Icon name="plus" size={16} />Ajouter un produit</button>}
-        {unmatched > 0 && <p className="note"><span className="pill bad">{unmatched}</span> ligne{unmatched > 1 ? 's' : ''} sans produit : touche la roue pour choisir le produit de la mercuriale, ou marque « pas suivi en stock » (transport, consigne…).</p>}
+        {editable && <button type="button" className="btn sm" style={{ alignSelf: 'flex-start' }} onClick={() => setEditing('new')}><Icon name="plus" size={16} />Ajouter un produit</button>}
+        {fixable && <p className="note">Une ligne mal lue ? Touche sa roue pour la corriger : le stock et la commande suivent.</p>}
+        {editable && unmatched > 0 && <p className="note"><span className="pill bad">{unmatched}</span> ligne{unmatched > 1 ? 's' : ''} sans produit : touche la roue pour choisir le produit de la mercuriale, ou marque « pas suivi en stock » (transport, consigne…).</p>}
       </Section>
 
-      {draft && (
+      {reportable && (
+        <Section title="Le contrôle">
+          <div className="two">
+            <Field label="Marchandise conforme ?">
+              <select className="in" id="rec-ok" value={ok} onChange={(e) => setOk(e.target.value)}>
+                <option value="oui">Oui</option>
+                <option value="non">Non, il y a un problème</option>
+              </select>
+            </Field>
+            <Field label="Température (°C)" hint="Produits frais ou surgelés.">
+              <input className="in" id="rec-temp" inputMode="decimal" value={temp} onChange={(e) => setTemp(e.target.value)} />
+            </Field>
+          </div>
+          <Field label="Note" hint="Manquant, casse, produit refusé…">
+            <input className="in" id="rec-note" value={note} onChange={(e) => setNote(e.target.value)} maxLength={300} />
+          </Field>
+          {err && <p className="err" role="alert">{err}</p>}
+          <button type="button" className="btn" style={{ alignSelf: 'flex-start' }} disabled={!!busy} onClick={() => void report()}>{busy === 'report' ? <Spinner /> : 'Enregistrer le contrôle'}</button>
+          <p className="note">Un problème signalé ici prévient le gérant.</p>
+        </Section>
+      )}
+
+      {editable && (
         <Section title="3. Le contrôle">
           <div className="two">
             <Field label="Marchandise conforme ?">
@@ -419,6 +530,9 @@ function DeliveryView({ id, onBack }: { id: string; onBack: () => void }) {
         </Section>
       )}
 
+      {fixing !== null && lines[fixing] && (
+        <FixSheet line={lines[fixing]} products={products.data ?? []} merc={merc.data ?? []} onDone={(r) => void fixed(r)} onClose={() => setFixing(null)} />
+      )}
       {editing !== null && (editing === 'new' || lines[editing]) && (
         editing === 'new'
           ? <ProductPicker title="Ajouter un produit livré" products={products.data ?? []} merc={merc.data ?? []} onPick={pick} onClose={() => setEditing(null)} />
@@ -429,10 +543,88 @@ function DeliveryView({ id, onBack }: { id: string; onBack: () => void }) {
       {page && (
         <Sheet title={`Bon de livraison · page ${page.n}`} onClose={() => setPage(null)}>
           <img className="poster" src={page.src} alt={`Bon de livraison, page ${page.n}`} />
-          {draft && <button type="button" className="btn no block" onClick={() => void removePage(page.n)}>Retirer cette page</button>}
+          {editable && <button type="button" className="btn no block" onClick={() => void removePage(page.n)}>Retirer cette page</button>}
         </Sheet>
       )}
     </div>
+  );
+}
+
+/* ---------- Réception automatique : le compte à rebours ---------- */
+function AutoPanel({ d, fetchedAt, busy, onFinish, onHold }: {
+  d: Delivery; fetchedAt: number; busy: boolean; onFinish: (force: boolean) => void; onHold: () => void;
+}) {
+  const deadline = fetchedAt + (d.auto_in ?? 0) * 1000;
+  const [now, setNow] = useState(() => Date.now());
+  const fired = useRef(0);
+  useEffect(() => {
+    const t = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(t);
+  }, []);
+  const left = Math.max(0, Math.ceil((deadline - now) / 1000));
+  // L'heure est venue : la base valide (une fois par échéance ; la tâche de chaque minute le fait aussi, appli fermée).
+  useEffect(() => {
+    if (left > 0 || fired.current === deadline) return;
+    fired.current = deadline;
+    onFinish(false);
+  }, [left, deadline, onFinish]);
+  return (
+    <div className="hero" data-auto="armed" role="status">
+      <p>Bon lu : la réception se valide toute seule</p>
+      <p className="big" style={{ fontSize: 22 }} data-auto-left>{left > 0 ? `dans ${fmtLeft(left)}` : 'maintenant…'}</p>
+      <p>Le stock sera mis à jour et la livraison comparée à la commande. Une autre page du bon ? Ajoute-la maintenant. Tu peux fermer l'appli.</p>
+      <div className="acts">
+        <button type="button" className="btn" disabled={busy} onClick={() => onFinish(true)}>Valider maintenant</button>
+        <button type="button" className="btn" disabled={busy} onClick={onHold}>Je vérifie d'abord</button>
+      </div>
+    </div>
+  );
+}
+
+/* ---------- Après la réception : corriger une ligne mal lue ---------- */
+function FixSheet({ line, products, merc, onDone, onClose }: {
+  line: DeliveryLine; products: Product[]; merc: MercProduct[]; onDone: (d: Delivery) => void; onClose: () => void;
+}) {
+  const [qty, setQty] = useState(str(line.quantity));
+  const [picked, setPicked] = useState<Picked | null>(null);
+  const [skip, setSkip] = useState(line.skip && !line.unmatched);
+  const [choosing, setChoosing] = useState(false);
+  const [err, setErr] = useState('');
+  const [busy, setBusy] = useState(false);
+  const name = picked?.name ?? lineName(line);
+  const unit = picked?.unit ?? lineUnit(line);
+
+  async function save() {
+    const n = num(qty);
+    if (n === null || Number.isNaN(n) || n < 0) return setErr('Vérifie la quantité.');
+    setBusy(true);
+    const { data, error } = await supabase.rpc('delivery_fix_line', {
+      p_line: line.id, p_quantity: n, p_product: picked?.product_id ?? null,
+      p_merc_key: picked && !picked.product_id ? picked.merc_key : null, p_skip: skip,
+    });
+    setBusy(false);
+    if (error) return setErr(frError(error));
+    onDone(data as Delivery);
+  }
+
+  if (choosing) return <ProductPicker title="Quel produit ?" products={products} merc={merc} onPick={(p) => { setPicked(p); setSkip(false); setChoosing(false); }} onClose={() => setChoosing(false)} />;
+  return (
+    <Sheet title={`Corriger : ${name || line.label || 'ligne du bon'}`} onClose={onClose}>
+      <div className="form">
+        {line.label && <p className="note">Sur le bon : « {line.label} »</p>}
+        <Field label={`Quantité reçue${unit ? ` (${unit})` : ''}`}>
+          <input className="in num" id="fix-qty" inputMode="decimal" value={qty} onChange={(e) => setQty(e.target.value)} />
+        </Field>
+        <button type="button" className="btn block" id="fix-product" onClick={() => setChoosing(true)}>{name ? `Produit : ${name} (changer)` : 'Choisir le produit dans la mercuriale'}</button>
+        <label className="row" style={{ padding: 0, gap: 10 }}>
+          <input id="fix-skip" type="checkbox" checked={skip} onChange={(e) => setSkip(e.target.checked)} style={{ width: 22, height: 22, flex: 'none' }} />
+          <span className="grow"><span className="t">Pas suivi en stock</span><span className="sub">Transport, consigne, produit refusé : la ligne ne compte plus dans le stock.</span></span>
+        </label>
+        {err && <p className="err" role="alert">{err}</p>}
+        <button type="button" className="btn pri block" disabled={busy} onClick={() => void save()}>{busy ? <Spinner /> : 'Enregistrer la correction'}</button>
+        <p className="note">Le stock et la commande suivent la correction ; le gérant voit les écarts mis à jour.</p>
+      </div>
+    </Sheet>
   );
 }
 

@@ -540,7 +540,7 @@ function DeliveryReading() {
         <div className="row wrap" data-testid="bl-reading">
           <div className="grow">
             <span className="t">Lecture des bons de livraison</span>
-            <span className="sub">{s.key ? `Activée${s.scans_today ? ` · ${plural(s.scans_today, 'bon')} lu${s.scans_today > 1 ? 's' : ''} ces dernières 24 heures` : ''} · 40 lectures par jour au plus.` : "Pas activée : sans elle, l'équipe saisit les lignes du bon à la main."}</span>
+            <span className="sub">{s.key ? `Activée${s.scans_today ? ` · ${plural(s.scans_today, 'bon')} lu${s.scans_today > 1 ? 's' : ''} ces dernières 24 heures` : ''} · 40 lectures par jour au plus. Chaque réception se valide toute seule deux minutes après la lecture ; tu reçois un e-mail s'il y a un écart.` : "Pas activée : sans elle, l'équipe saisit les lignes du bon à la main."}</span>
           </div>
           <div className="end">{s.key ? <span className="pill ok">Activée</span> : <span className="pill warn">À activer</span>}</div>
         </div>

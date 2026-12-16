@@ -136,6 +136,8 @@ begin
   assert (select count(*) from jsonb_array_elements(r -> 'issues') i where i ->> 'kind' = 'price' and i ->> 'product' = 'Coca 33cl' and i ->> 'text' like 'Prix en hausse de 10 %%') = 1, 'hausse de prix : ' || (r -> 'issues')::text;
   assert (select count(*) from jsonb_array_elements(r -> 'issues') i where i ->> 'kind' = 'use_by' and i ->> 'product' = 'Crème liquide') = 1, 'date limite courte';
   assert (select count(*) from jsonb_array_elements(r -> 'issues') i where i ->> 'kind' = 'total') = 1, 'le total du bon ne colle pas';
+  -- 0041 : la crème et le butternut n'étaient pas dans la commande.
+  assert (select count(*) from jsonb_array_elements(r -> 'issues') i where i ->> 'kind' = 'extra' and i ->> 'text' like 'Livré sans être commandé%') = 2, 'hors commande';
   begin perform public.delivery_validate(v_id, true, 3.5, ''); raise exception 'TEST: validée deux fois';
   exception when sqlstate 'P0001' then if sqlerrm like 'TEST:%' then raise; end if; end;
 end $$;
@@ -149,7 +151,7 @@ do $$ begin
   assert (select received_quantity from public.order_lines where order_id = (select ord from t_liv)) = 24, 'quantité reçue notée';
   assert (select count(*) from public.stock_moves where reason = 'reception' and note = 'Livraison Grossiste Test · BL BL-77') = 3, 'mouvements';
   assert (select count(*) from public.email_outbox where kind = 'livraison' and to_email = 'boss@nuba.fr'
-          and subject = 'Livraison Grossiste Test : 3 écart(s)' and body like '%Coca 33cl : Prix en hausse de 10 %%') = 1,
+          and subject = 'Livraison Grossiste Test : 5 écart(s)' and body like '%Coca 33cl : Prix en hausse de 10 %%') = 1,
     'le gérant est prévenu : ' || coalesce((select subject || ' / ' || body from public.email_outbox where kind = 'livraison'), 'rien');
 end $$;
 

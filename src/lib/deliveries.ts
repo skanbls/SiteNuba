@@ -1,7 +1,8 @@
 /**
- * Réception des livraisons (migration 0029) : la photo du bon, sa lecture, les lignes reliées aux produits
+ * Réception des livraisons (migrations 0029 et 0041) : la photo du bon, sa lecture, les lignes reliées aux produits
  * de la mercuriale Nuba, et les écarts montrés pendant la vérification. La base refait les contrôles à la
- * validation ; ici, c'est pour les voir tout de suite.
+ * validation ; ici, c'est pour les voir tout de suite. Depuis la 0041, la réception se valide toute seule deux
+ * minutes après la lecture, sauf si quelqu'un choisit de vérifier d'abord.
  */
 
 export interface MercProduct { key: string; name: string; category: string; supplier: string; unit: string; label: string }
@@ -18,6 +19,8 @@ export interface DeliveryLine {
   use_by: string | null;
   ordered: number | null;
   skip: boolean;
+  /** Laissée de côté à la réception automatique : pas trouvée dans la mercuriale (0041). */
+  unmatched?: boolean;
   source: 'scan' | 'order' | 'manual';
   product_name?: string | null;
   product_unit?: string | null;
@@ -25,7 +28,7 @@ export interface DeliveryLine {
   merc_unit?: string | null;
 }
 
-export interface DeliveryIssue { kind: 'missing' | 'quantity' | 'price' | 'use_by' | 'total'; product: string; text: string }
+export interface DeliveryIssue { kind: 'missing' | 'quantity' | 'extra' | 'price' | 'use_by' | 'total' | 'unmatched' | 'reading'; product: string; text: string }
 
 export interface Delivery {
   id: string;
@@ -49,6 +52,34 @@ export interface Delivery {
   received_by_name?: string | null;
   pages: number;
   lines: DeliveryLine[];
+  /** 0041 : validée toute seule, d'après la photo. */
+  auto?: boolean;
+  /** 0041 : quelqu'un vérifie à la main (plus de validation automatique). */
+  auto_off?: boolean;
+  /** 0041 : pourquoi la réception ne s'est pas faite toute seule. */
+  auto_error?: string;
+  /** 0041 : secondes avant la validation automatique (null : pas prévue). */
+  auto_in?: number | null;
+}
+
+/** Où en est la réception automatique : lecture en cours, validation prévue, ou rien (à la main, ou finie). */
+export function autoState(d: Pick<Delivery, 'status' | 'scan_status' | 'auto_off' | 'auto_in'>): 'reading' | 'armed' | null {
+  if (d.status !== 'draft' || d.auto_off || d.auto_off === undefined) return null;
+  if (d.scan_status === 'pending') return 'reading';
+  if (d.scan_status === 'done' && d.auto_in !== null && d.auto_in !== undefined) return 'armed';
+  return null;
+}
+
+/** « 1 min 05 s », « 45 s » : le temps avant la validation automatique. */
+export function fmtLeft(sec: number): string {
+  const s = Math.max(0, Math.round(sec));
+  return s >= 60 ? `${Math.floor(s / 60)} min ${String(s % 60).padStart(2, '0')} s` : `${s} s`;
+}
+
+/** Une ligne qui n'est pas de la marchandise (transport, frais de port, consigne, remise, taxe), comme _delivery_fee() dans la base. */
+export function isFee(label: string | null | undefined): boolean {
+  return / (transport|transports|livraison|port|franco|consigne|consignes|deconsigne|remise|remises|ristourne|emballage|emballages|taxe|taxes|participation|frais de gestion|frais de dossier) /
+    .test(` ${prodKey(label ?? '')} `);
 }
 
 /** Clé d'un nom de produit, comme _prod_key() dans la base : minuscules, sans accents, lettres et chiffres. */
@@ -63,13 +94,17 @@ export const lineUnit = (l: DeliveryLine) => l.product_unit || l.merc_unit || l.
 
 /**
  * Ce qu'il faut regarder sur une ligne, avant de valider. `refPrice` : le prix connu du produit (s'il est lisible) ;
- * `withOrder` : la livraison répond à une commande de l'appli (sinon, « pas dans la commande » ne veut rien dire).
+ * `withOrder` : la livraison répond à une commande de l'appli (sinon, « pas dans la commande » ne veut rien dire) ;
+ * `auto` : la réception va se valider toute seule (une ligne sans produit sera laissée de côté).
  */
-export function lineFlags(l: DeliveryLine, today: string, refPrice?: number | null, withOrder = true): { tone: 'bad' | 'warn' | 'info'; text: string }[] {
+export function lineFlags(l: DeliveryLine, today: string, refPrice?: number | null, withOrder = true, auto = false): { tone: 'bad' | 'warn' | 'info'; text: string }[] {
   const out: { tone: 'bad' | 'warn' | 'info'; text: string }[] = [];
   const q = l.quantity ?? 0;
-  if (l.skip) return [{ tone: 'info', text: 'Pas suivi en stock' }];
-  if (!l.product_id && !l.merc_key && q > 0) out.push({ tone: 'bad', text: 'Produit à choisir' });
+  if (l.skip) return [l.unmatched ? { tone: 'bad', text: 'Pas trouvé : pas entré en stock' } : { tone: 'info', text: 'Pas suivi en stock' }];
+  if (!l.product_id && !l.merc_key && q > 0) {
+    if (!auto) out.push({ tone: 'bad', text: 'Produit à choisir' });
+    else return [isFee(l.label) ? { tone: 'info', text: 'Pas suivi en stock' } : { tone: 'bad', text: 'Pas trouvé : ne sera pas entré en stock' }];
+  }
   if (l.ordered !== null && q === 0) out.push({ tone: 'bad', text: `Commandé ${fmtQty(l.ordered)}, pas livré` });
   else if (l.ordered !== null && Math.abs(q - l.ordered) > Math.max(0.01, l.ordered * 0.02)) out.push({ tone: 'warn', text: `Commandé ${fmtQty(l.ordered)}` });
   else if (withOrder && l.ordered === null && l.source !== 'order' && q > 0) out.push({ tone: 'info', text: 'Pas dans la commande' });

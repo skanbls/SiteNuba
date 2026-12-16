@@ -552,15 +552,20 @@ export function useMercProducts(enabled = true) {
     },
   });
 }
-/** Les livraisons, les plus récentes d'abord (migration 0029). */
+/** Les livraisons, les plus récentes d'abord (migration 0029 ; réception automatique, 0041). */
+export type DeliveryRow = Pick<Delivery, 'id' | 'supplier_name' | 'status' | 'bl_number' | 'created_at' | 'received_at' | 'issues' | 'scan_status' | 'ok' | 'order_id'>
+  & { auto?: boolean; auto_after?: string | null; auto_off?: boolean };
 export function useDeliveries() {
   return useQuery({
     queryKey: ['deliveries'],
     queryFn: async () => {
-      const r = await supabase.from('deliveries').select('id, supplier_name, status, bl_number, created_at, received_at, issues, scan_status, ok, order_id')
-        .order('created_at', { ascending: false }).limit(40);
+      const cols = 'id, supplier_name, status, bl_number, created_at, received_at, issues, scan_status, ok, order_id';
+      const list = (c: string) => supabase.from('deliveries').select(c).order('created_at', { ascending: false }).limit(40);
+      let r = await list(`${cols}, auto, auto_after, auto_off`);
+      // La base n'a pas encore la 0041 : la liste reste lisible sans la réception automatique.
+      if (r.error) r = await list(cols);
       if (r.error) return null;
-      return r.data as Pick<Delivery, 'id' | 'supplier_name' | 'status' | 'bl_number' | 'created_at' | 'received_at' | 'issues' | 'scan_status' | 'ok' | 'order_id'>[];
+      return r.data as unknown as DeliveryRow[];
     },
     refetchInterval: 60_000,
   });
