@@ -1782,7 +1782,8 @@ async function main() {
     readable: true, supplier: 'Primeur Test', bl_number: 'BL-2026-118', bl_date: '2026-11-25', total_ht: 57.8, remarks: '',
     lines: [
       { label: 'CAROTTES CAT.1 SAC 10KG', product: 'Carottes test', quantity: 10, unit: 'kg', unit_price: 1.7, lot: '', use_by: '', new_name: '', category: '', piece_g: null },
-      { label: 'CREME LIQ 35% 1L', product: 'Crème liquide test', quantity: 6, unit: 'L', unit_price: 3.8, lot: 'L4521', use_by: tomorrow, new_name: '', category: '', piece_g: null },
+      // 0043 : un carton de 6 L, écrit sur le bon ; la base le convertit et retient le carton.
+      { label: 'CREME LIQ 35% 1L', product: 'Crème liquide test', quantity: 1, unit: 'carton', unit_price: 22.8, lot: 'L4521', use_by: tomorrow, new_name: '', category: '', piece_g: null, packs: 1, pack_name: 'carton', pack_size: 6 },
       { label: 'Frais de livraison', product: '', quantity: 1, unit: '', unit_price: 9, lot: '', use_by: '', new_name: '', category: '', piece_g: null },
       // 0042 : une marchandise absente de la mercuriale devient un nouveau produit.
       { label: 'BURRATA 125G X6', product: '', quantity: 6, unit: 'pièce', unit_price: 1.5, lot: '', use_by: '', new_name: 'Burrata test', category: 'CREMERIE', piece_g: 125 },
@@ -1796,6 +1797,7 @@ async function main() {
   const lines = theo.getByTestId('delivery-lines');
   await lines.locator('[data-line="Carottes test"]').getByText('Prix +13 %').waitFor();
   await lines.locator('[data-line="Crème liquide test"]').getByText(/^DLC /).waitFor();
+  assert.equal(await theo.getByLabel('Quantité reçue de Crème liquide test').inputValue(), '6', 'un carton de 6 L = 6 L');
   await lines.locator('[data-line="Frais de livraison"] .pill', { hasText: 'Pas suivi en stock' }).waitFor();
   await lines.locator('[data-line="Burrata test"] .pill', { hasText: 'Nouveau : sera ajouté à la mercuriale' }).waitFor();
   await theo.locator('[data-new-products="1"]').waitFor();
@@ -1816,6 +1818,7 @@ async function main() {
   assert.equal(psqlLiv("select string_agg(name || '=' || quantity, ', ' order by name) from public.products where merc_key in ('carottes test', 'creme liquide test', 'burrata test')"),
     'Burrata test=6.00, Carottes test=13.00, Crème liquide test=6.00', 'le stock suit la livraison');
   assert.equal(psqlLiv("select category || ' ' || unit || ' ' || piece_g || ' ' || supplier from public.merc_products where key = 'burrata test'"), 'CREMERIE pièce 125.0 Primeur Test', 'la burrata entre dans la mercuriale');
+  assert.equal(psqlLiv("select pack_size || ' ' || pack_name from public.products where merc_key = 'creme liquide test'"), '6.000 carton', 'le carton de crème est retenu');
   assert.equal(psqlLiv("select status || ' ' || bl_number from public.merc_additions where key = 'burrata test'"), 'pending BL-2026-118', 'en file pour Saveurs Nomades');
   assert.equal(psqlLiv("select count(*) from public.email_outbox where kind = 'livraison' and subject = 'Livraison Primeur Test : 2 écart(s), 1 nouveau produit' and body like 'Réception automatique%'"), '1', 'le gérant est prévenu');
   // Après coup : les carottes étaient 12 kg (mal lues), et la température se note.
@@ -1862,12 +1865,55 @@ async function main() {
     '18.00 false', 'vérifiée à la main : 15 + 3');
   assert.equal(psqlLiv("select p.quantity || ' ' || m.category || ' ' || a.status from public.products p join public.merc_products m on m.key = p.merc_key join public.merc_additions a on a.key = m.key where m.key = 'mozzarella test'"),
     '1.00 CREMERIE pending', 'la mozzarella entre en stock et dans la mercuriale');
+  // 0043 : un troisième bon, en colis. La crème arrive en cartons (6 L, appris au premier bon) ; la burrata en colis, sans leur contenu.
+  await theo.getByRole('button', { name: 'Toutes les livraisons' }).click();
+  await theo.setInputFiles('#bl-photo', { name: 'bl3.png', mimeType: 'image/png', buffer: Buffer.from(pixel.split(',')[1], 'base64') });
+  await theo.locator('[data-scan="pending"]').waitFor();
+  const asked3 = JSON.parse(psqlLiv("select body from net.sent where url = 'https://api.anthropic.com/v1/messages' order by id desc limit 1"));
+  assert.match(asked3.messages[0].content[1].text, /Crème liquide test \| L \| Primeur Test \| colis : carton de 6 L/, 'le carton appris accompagne la photo');
+  const answer3 = JSON.stringify({ stop_reason: 'end_turn', content: [{ type: 'text', text: JSON.stringify({
+    readable: true, supplier: 'Primeur Test', bl_number: 'BL-2026-120', bl_date: '2026-11-27', total_ht: 63.6, remarks: '',
+    lines: [{ label: 'CREME LIQ 35% 1L', product: 'Crème liquide test', quantity: 2, unit: 'carton', unit_price: 22.8, lot: '', use_by: '', new_name: '', category: '', piece_g: null, packs: 2, pack_name: 'carton', pack_size: null },
+      { label: 'BURRATA 125G', product: 'Burrata test', quantity: 2, unit: 'colis', unit_price: 9, lot: '', use_by: '', new_name: '', category: '', piece_g: null, packs: 2, pack_name: 'colis', pack_size: null }] }) }] });
+  psqlLiv(`insert into net._http_response (id, status_code, content) select max(id), 200, '${answer3.replace(/'/g, "''")}' from net.sent where url = 'https://api.anthropic.com/v1/messages'`);
+  await theo.locator('[data-scan="done"]').waitFor({ timeout: 15_000 });
+  // La burrata ne colle pas : la réception attend qu'on vérifie, au lieu de se valider toute seule.
+  await theo.locator('[data-auto="error"]').getByText(/Unité à vérifier\. Burrata test : le bon compte 2 colis\. Combien de pièces par colis \?/).waitFor();
+  assert.equal(await theo.locator('[data-auto="armed"]').count(), 0, 'pas de validation automatique');
+  assert.equal(await theo.getByLabel('Quantité reçue de Crème liquide test').inputValue(), '12', '2 cartons de 6 L = 12 L');
+  await lines.locator('[data-line="Burrata test"] .pill', { hasText: 'Unité à vérifier' }).waitFor();
+  await lines.locator('[data-line="Burrata test"] [data-raw-qty]').getByText('2 colis').waitFor();
+  await theo.locator('[data-unit-pending="1"]').waitFor();
+  await theo.getByRole('button', { name: 'Vérifier la ligne Burrata test' }).click();
+  await theo.getByTestId('unit-check').getByText('Le bon compte 2 colis. Combien de pièces par colis ?').waitFor();
+  await theo.fill('#line-pack-size', '6');
+  await theo.locator('[data-unit-total]').getByText(/^Soit 12 pièces en stock/).waitFor();
+  await noOverflow(theo, 'unité à vérifier');
+  await shot(theo, '13zl-unite-a-verifier');
+  await theo.click('#line-unit-ok');
+  assert.equal(await theo.getByLabel('Quantité reçue de Burrata test').inputValue(), '12', '2 colis de 6 = 12 pièces');
+  await lines.locator('[data-line="Burrata test"]').getByText(/1,50.€ HT/).waitFor();   // 9 € le colis = 1,50 € la pièce
+  assert.equal(await theo.locator('[data-unit-pending]').count(), 0, 'plus rien à vérifier');
+  await theo.getByRole('button', { name: 'Valider la réception' }).click();
+  await see(theo, 'Livraison réceptionnée, stock mis à jour');
+  assert.equal(psqlLiv("select string_agg(name || '=' || quantity || ' ' || pack_name || ' ' || pack_size, ', ' order by name) from public.products where merc_key in ('burrata test', 'creme liquide test')"),
+    'Burrata test=18.00 colis 6.000, Crème liquide test=18.00 carton 6.000', 'le stock suit, le colis de burrata est retenu');
   psqlLiv("delete from vault.decrypted_secrets where name = 'anthropic_api_key'");
   // Le gérant retrouve les livraisons et leurs écarts.
   await boss.goto(APP + '#/livraisons');
-  await boss.locator('[data-delivery="Primeur Test"]').first().getByText(/BL BL-2026-119/).waitFor();
+  await boss.locator('[data-delivery="Primeur Test"]').first().getByText(/BL BL-2026-120/).waitFor();
   await boss.locator('[data-delivery="Primeur Test"]').filter({ hasText: 'BL-2026-118' }).getByText('3 écarts').waitFor();
   await boss.locator('[data-delivery="Primeur Test"]').filter({ hasText: 'BL-2026-118' }).getByText(/1 nouveau produit/).waitFor();
+  // Dans Stocks, le contenu des colis appris sur les bons ; le gérant peut le corriger.
+  await boss.goto(APP + '#/stocks');
+  await boss.locator('[data-product="Burrata test"]').getByText(/colis de 6 pièces/).waitFor();
+  await boss.getByRole('button', { name: 'Modifier Burrata test' }).click();
+  assert.equal(await boss.inputValue('#prod-pack-size'), '6');
+  await boss.fill('#prod-pack-size', '8');
+  await boss.getByRole('button', { name: 'Enregistrer', exact: true }).click();
+  await see(boss, 'Produit enregistré');
+  await boss.locator('[data-product="Burrata test"]').getByText(/colis de 8 pièces/).waitFor();
+  assert.equal(psqlLiv("select pack_size || ' ' || pack_name from public.products where merc_key = 'burrata test'"), '8.000 colis', 'corrigé par le gérant');
   // Dans Administration, la liste des nouveaux produits, en attente du script Google.
   await boss.goto(APP + '#/reglages');
   await boss.getByTestId('merc-additions').getByText(/2 ajoutés ces 60 derniers jours, dont 2 pas encore dans la feuille/).waitFor();
@@ -1895,6 +1941,7 @@ async function main() {
   await boss.keyboard.press('Escape');
   step("stocks reliés à la mercuriale Nuba : inventaire depuis la mercuriale ; le bon de livraison photographié est lu et réceptionné tout seul, corrigé après coup, et le stock suit");
   step('un nouveau produit lu sur un bon entre en stock et dans la mercuriale : le script Google l\'ajoute en bas de Saveurs Nomades, avec son prix');
+  step("un bon en colis : le carton appris au premier bon convertit le suivant ; des colis sans contenu attendent qu'on les vérifie, et le contenu est retenu");
 
   // 13 decies quinquies. Sorties automatiques : les commandes Mijote et le menu d'une prestation sortent leurs ingrédients du stock.
   await boss.goto(APP + '#/stocks');

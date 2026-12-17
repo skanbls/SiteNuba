@@ -5,7 +5,7 @@ import { Icon } from '../components/Icon';
 import { ProductPicker, type Picked } from '../components/ProductPicker';
 import { Field, Layout, Loading, Section, Sheet, Spinner, useToast } from '../components/ui';
 import { useDeliveries, useMercProducts, useOrders, useProducts, useSuppliers } from '../lib/data';
-import { autoState, fmtLeft, fmtQty, isNewLine, lineFlags, lineName, linesTotal, lineUnit, MERC_UNITS, scanErrorText, type Delivery, type DeliveryLine, type MercProduct } from '../lib/deliveries';
+import { autoState, fmtLeft, fmtQty, isNewLine, lineFlags, lineName, linesTotal, lineUnit, MERC_UNITS, plural, resolveUnit, scanErrorText, shownUnit, unitAsk, unitPending, type Delivery, type DeliveryLine, type MercProduct } from '../lib/deliveries';
 import type { Product } from '../lib/types';
 import { resizePhoto } from '../lib/process';
 import { frError, supabase } from '../lib/supabase';
@@ -15,6 +15,7 @@ const euro = (n: number | null | undefined) => (n === null || n === undefined ? 
 const num = (s: string) => { const t = s.replace(/\s/g, '').replace(',', '.'); return t === '' ? null : Number(t); };
 const str = (n: number | null | undefined) => (n === null || n === undefined ? '' : String(n).replace('.', ','));
 const serviceDay = () => dayKey(new Date(Date.now() - 5 * 3600_000));
+const cap = (t: string) => t.charAt(0).toUpperCase() + t.slice(1);
 
 /** Une photo en JPEG réduit, en base64 (sans l'en-tête data:). */
 async function photoB64(file: Blob): Promise<{ mime: string; data: string }> {
@@ -203,7 +204,7 @@ function DeliveryView({ id, onBack }: { id: string; onBack: () => void }) {
   const [page, setPage] = useState<{ n: number; src: string } | null>(null);
   const [confirmDrop, setConfirmDrop] = useState(false);
   const [fixing, setFixing] = useState<number | null>(null);
-  const stamp = d ? `${d.scan_status}|${d.lines.length}|${d.status}|${d.pages}|${d.lines.map((l) => `${l.quantity}${l.product_id}${l.skip}`).join()}` : '';
+  const stamp = d ? `${d.scan_status}|${d.lines.length}|${d.status}|${d.pages}|${d.lines.map((l) => `${l.quantity}${l.product_id}${l.skip}${l.unit}${l.unit_issue ?? ''}`).join()}` : '';
   const wasDraft = useRef(false);
 
   // Ce que la base renvoie (lecture du bon, enregistrement) remplace la saisie tant qu'elle n'a pas été modifiée.
@@ -242,6 +243,7 @@ function DeliveryView({ id, onBack }: { id: string; onBack: () => void }) {
   const blTotal = num(meta.bl_total_ht);
   const unmatched = lines.filter((l) => !l.skip && !l.product_id && !l.merc_key && !isNewLine(l) && (l.quantity ?? 0) > 0).length;
   const newOnes = lines.filter((l) => isNewLine(l) && (l.quantity ?? 0) > 0).length;
+  const toCheck = lines.filter((l) => unitPending(l) && (l.quantity ?? 0) > 0).length;
   const edit = (i: number, patch: Partial<DeliveryLine>) => { setDirty(true); setLines((a) => a.map((l, j) => (j === i ? { ...l, ...patch } : l))); };
 
   async function refresh() {
@@ -294,9 +296,11 @@ function DeliveryView({ id, onBack }: { id: string; onBack: () => void }) {
   }
 
   const payload = () => lines.map((l) => ({
-    label: l.label, product_id: l.product_id, merc_key: l.merc_key, quantity: l.quantity, unit: lineUnit(l), unit_price: l.unit_price,
+    // Une ligne à vérifier garde l'unité du bon : la base la redemande tant que personne n'a indiqué la quantité.
+    label: l.label, product_id: l.product_id, merc_key: l.merc_key, quantity: l.quantity, unit: shownUnit(l), unit_price: l.unit_price,
     lot: l.lot, use_by: l.use_by, ordered: l.ordered, skip: l.skip, source: l.source,
     new_product: !!l.new_product, new_name: l.new_name ?? '', new_category: l.new_category ?? '', new_piece_g: l.new_piece_g ?? null,
+    packs: l.packs ?? null, pack_name: l.pack_name ?? '', pack_size: l.pack_size ?? null, unit_ok: !!l.unit_ok,
   }));
   const metaPayload = () => ({ bl_number: meta.bl_number, bl_date: meta.bl_date, bl_total_ht: meta.bl_total_ht });
 
@@ -470,12 +474,23 @@ function DeliveryView({ id, onBack }: { id: string; onBack: () => void }) {
                     isNewLine(l) && l.new_category ? l.new_category : '',
                     l.unit_price !== null ? `${euro(l.unit_price)} HT` : '', l.lot ? `lot ${l.lot}` : '', l.merc_key && !l.product_id ? 'sera suivi en stock' : ''].filter(Boolean).join(' · ')}</span>
                   {flags.length > 0 && <span className="sub" style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 4 }}>{flags.map((f) => <span key={f.text} className={`pill ${f.tone}`}>{f.text}</span>)}</span>}
+                  {unitPending(l) && <span className="sub" data-unit-issue>{l.unit_issue}</span>}
                 </div>
                 <div className="end">
-                  <input className="in qty num" inputMode="decimal" aria-label={`Quantité reçue de ${name || l.label}`} value={l.quantity === null ? '' : str(l.quantity)} readOnly={!editable}
-                    onChange={(e) => edit(i, { quantity: num(e.target.value) })} placeholder={l.ordered !== null ? fmtQty(l.ordered) : '0'} />
-                  <span className="sub" style={{ minWidth: 34 }}>{lineUnit(l)}</span>
-                  {editable && <button type="button" className="btn sm" aria-label={`Modifier la ligne ${name || l.label}`} onClick={() => setEditing(i)}><Icon name="cog" size={16} /></button>}
+                  {editable && unitPending(l) ? (
+                    // L'unité du bon n'est pas celle du stock : la quantité s'indique dans la fiche de la ligne.
+                    <>
+                      <span className="sub num" data-raw-qty>{l.quantity === null ? '–' : fmtQty(l.quantity)} {l.unit}</span>
+                      <button type="button" className="btn sm pri" aria-label={`Vérifier la ligne ${name || l.label}`} onClick={() => setEditing(i)}>Vérifier</button>
+                    </>
+                  ) : (
+                    <>
+                      <input className="in qty num" inputMode="decimal" aria-label={`Quantité reçue de ${name || l.label}`} value={l.quantity === null ? '' : str(l.quantity)} readOnly={!editable}
+                        onChange={(e) => edit(i, { quantity: num(e.target.value) })} placeholder={l.ordered !== null ? fmtQty(l.ordered) : '0'} />
+                      <span className="sub" style={{ minWidth: 34 }}>{shownUnit(l)}</span>
+                    </>
+                  )}
+                  {editable && !unitPending(l) && <button type="button" className="btn sm" aria-label={`Modifier la ligne ${name || l.label}`} onClick={() => setEditing(i)}><Icon name="cog" size={16} /></button>}
                   {fixable && l.id && <button type="button" className="btn sm" aria-label={`Corriger la ligne ${name || l.label}`} onClick={() => setFixing(i)}><Icon name="cog" size={16} /></button>}
                 </div>
               </div>
@@ -485,6 +500,7 @@ function DeliveryView({ id, onBack }: { id: string; onBack: () => void }) {
         {editable && <button type="button" className="btn sm" style={{ alignSelf: 'flex-start' }} onClick={() => setEditing('new')}><Icon name="plus" size={16} />Ajouter un produit</button>}
         {fixable && <p className="note">Une ligne mal lue ? Touche sa roue pour la corriger : le stock et la commande suivent.</p>}
         {editable && unmatched > 0 && <p className="note"><span className="pill bad">{unmatched}</span> ligne{unmatched > 1 ? 's' : ''} sans produit : touche la roue pour choisir le produit de la mercuriale, coche « nouveau produit », ou marque « pas suivi en stock » (transport, consigne…).</p>}
+        {editable && toCheck > 0 && <p className="note" data-unit-pending={toCheck}><span className="pill bad">{toCheck}</span> ligne{toCheck > 1 ? 's' : ''} à vérifier : le bon ne compte pas dans l'unité du stock (colis, poids…). Touche « Vérifier » et indique ce qui est arrivé ; le contenu d'un colis est retenu pour la prochaine fois.</p>}
         {draft && newOnes > 0 && <p className="note" data-new-products={newOnes}><span className="pill info">{newOnes}</span> nouveau{newOnes > 1 ? 'x' : ''} produit{newOnes > 1 ? 's' : ''} : à la validation, {newOnes > 1 ? 'ils entrent' : 'il entre'} en stock et dans la mercuriale (en bas de Saveurs Nomades, avec le prix du bon). Le gérant remplit les allergènes.</p>}
       </Section>
 
@@ -653,6 +669,7 @@ function LineSheet({ line, products, merc, onChange, onPick, onRemove, onClose }
     <Sheet title={name || line.label || 'Ligne du bon'} onClose={onClose}>
       <div className="form">
         {line.label && <p className="note">Sur le bon : « {line.label} »</p>}
+        {unitPending(line) && <UnitCheck line={line} onApply={(patch) => { onChange(patch); onClose(); }} />}
         <button type="button" className="btn block" id="line-product" onClick={() => setChoosing(true)}>{linked ? `Produit : ${name} (changer)` : 'Choisir le produit dans la mercuriale'}</button>
         {!linked && (
           <label className="row" style={{ padding: 0, gap: 10 }}>
@@ -684,7 +701,7 @@ function LineSheet({ line, products, merc, onChange, onPick, onRemove, onClose }
           </>
         )}
         <div className="two">
-          <Field label={`Prix unitaire HT${lineUnit(line) ? ` (par ${lineUnit(line)})` : ''}`}>
+          <Field label={`Prix unitaire HT${shownUnit(line) ? ` (par ${shownUnit(line)})` : ''}`}>
             <input className="in num" id="line-price" inputMode="decimal" value={str(line.unit_price)} onChange={(e) => onChange({ unit_price: num(e.target.value) })} />
           </Field>
           <Field label="Lot"><input className="in" id="line-lot" value={line.lot} onChange={(e) => onChange({ lot: e.target.value })} maxLength={60} /></Field>
@@ -700,5 +717,61 @@ function LineSheet({ line, products, merc, onChange, onPick, onRemove, onClose }
         <button type="button" className="btn no block" onClick={onRemove}>Retirer cette ligne</button>
       </div>
     </Sheet>
+  );
+}
+
+/* ---------- Une ligne dont l'unité ne colle pas : la quantité dans l'unité du stock (0043) ---------- */
+function UnitCheck({ line, onApply }: { line: DeliveryLine; onApply: (patch: Partial<DeliveryLine>) => void }) {
+  const ask = unitAsk(line);
+  const isNew = !line.product_id && !line.merc_key;
+  const [target, setTarget] = useState<string>(isNew ? (MERC_UNITS.includes(line.unit as never) ? line.unit : 'pièce') : lineUnit(line));
+  const [count, setCount] = useState(str(ask.count));
+  const [size, setSize] = useState(str(ask.size));
+  const [qty, setQty] = useState('');
+  const [err, setErr] = useState('');
+  const n = num(count);
+  const s = num(size);
+  const many = plural(target || 'unité', 2);
+  const total = ask.mode === 'pack' && n !== null && s !== null && n > 0 && s > 0 ? Math.round(n * s * 1000) / 1000 : null;
+
+  function apply() {
+    if (ask.mode === 'pack') {
+      if (n === null || Number.isNaN(n) || n <= 0) return setErr(`Indique le nombre de ${plural(ask.word, 2)}.`);
+      if (s === null || Number.isNaN(s) || s <= 0) return setErr(`Indique combien de ${many} il y a par ${ask.word}.`);
+      return onApply(resolveUnit(line, n * s, target, { count: n, size: s, name: ask.word }));
+    }
+    const q = num(qty);
+    if (q === null || Number.isNaN(q) || q < 0) return setErr(`Indique la quantité reçue en ${many}.`);
+    onApply(resolveUnit(line, q, target));
+  }
+
+  return (
+    <div className="form" data-testid="unit-check" style={{ border: '1px solid var(--line-strong)', borderRadius: 12, padding: 12 }}>
+      <p className="note"><span className="pill bad">Unité à vérifier</span> {line.unit_issue}</p>
+      {isNew && (
+        <Field label="Unité d'achat du nouveau produit">
+          <select className="in" id="line-unit-target" value={target} onChange={(e) => setTarget(e.target.value)}>
+            {MERC_UNITS.map((u) => <option key={u} value={u}>{u}</option>)}
+          </select>
+        </Field>
+      )}
+      {ask.mode === 'pack' ? (
+        <div className="two">
+          <Field label={`Nombre de ${plural(ask.word, 2)}`}>
+            <input className="in num" id="line-pack-count" inputMode="decimal" value={count} onChange={(e) => { setErr(''); setCount(e.target.value); }} />
+          </Field>
+          <Field label={`${cap(many)} par ${ask.word}`} hint={`1 si le stock compte déjà en ${plural(ask.word, 2)}.`}>
+            <input className="in num" id="line-pack-size" inputMode="decimal" value={size} onChange={(e) => { setErr(''); setSize(e.target.value); }} />
+          </Field>
+        </div>
+      ) : (
+        <Field label={`Quantité reçue (${many})`}>
+          <input className="in num" id="line-unit-qty" inputMode="decimal" value={qty} onChange={(e) => { setErr(''); setQty(e.target.value); }} />
+        </Field>
+      )}
+      {total !== null && <p className="note" data-unit-total>Soit {fmtQty(total)} {plural(target, total)} en stock. Le contenu d'un {ask.word} est retenu pour ce produit.</p>}
+      {err && <p className="err" role="alert">{err}</p>}
+      <button type="button" className="btn pri block" id="line-unit-ok" onClick={apply}>C'est bon</button>
+    </div>
   );
 }

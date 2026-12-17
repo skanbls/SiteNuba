@@ -6,7 +6,7 @@ import { ProductPicker, type Picked } from '../components/ProductPicker';
 import { useMercProducts, useOrders, useProducts, useRefresh, useStockLinks, useStockMoves, useStockOutlook, useSuppliers, useTeam } from '../lib/data';
 import { frError, supabase } from '../lib/supabase';
 import type { Product, Supplier } from '../lib/types';
-import type { MercProduct } from '../lib/deliveries';
+import { packText, plural, type MercProduct } from '../lib/deliveries';
 import { useCan } from '../lib/rights';
 import { BASE_LABEL, baseOf, fmtBase, fmtStock, forecast, MOVE_LABEL, needsById, needsEquivalence, type Base, type OutlookProduct } from '../lib/stockOut';
 import { fmtDateShort, fmtTime } from '../lib/time';
@@ -138,7 +138,7 @@ export default function Stocks() {
                         {p.active && onOrder.has(p.id) && <span className="pill info">Commandé</span>}{' '}
                         {editor && mercReady && p.active && !p.merc_key && <span className="pill warn" data-hors-mercuriale>Hors mercuriale</span>}
                       </span>
-                      <span className="sub">{[p.unit, p.threshold > 0 ? `seuil ${qty(p.threshold)}` : 'sans seuil', p.supplier_id ? supplierName.get(p.supplier_id) : 'sans fournisseur'].filter(Boolean).join(' · ')}</span>
+                      <span className="sub">{[p.unit, p.pack_size ? packText(p.pack_size, p.pack_name, p.unit) : '', p.threshold > 0 ? `seuil ${qty(p.threshold)}` : 'sans seuil', p.supplier_id ? supplierName.get(p.supplier_id) : 'sans fournisseur'].filter(Boolean).join(' · ')}</span>
                       {p.active && need > 0 && <span className="sub" data-need={p.name}>{fmtStock(need, p.unit)} à sortir d'ici le {until}</span>}
                     </div>
                     <div className="end">
@@ -199,6 +199,9 @@ function ProductSheet({ product, suppliers, categories, merc, products, onClose 
   const [target, setTarget] = useState(old?.target != null ? qty(old.target) : '');
   const [price, setPrice] = useState(old ? String(old.unit_price).replace('.', ',') : '');
   const [supplier, setSupplier] = useState(old?.supplier_id ?? '');
+  // 0043 : le contenu d'un colis, retenu à la réception des livraisons (« 1 paquet = 4 pièces »).
+  const [packName, setPackName] = useState(old?.pack_name ?? '');
+  const [packSize, setPackSize] = useState(old?.pack_size ? qty(old.pack_size) : '');
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
   const [linking, setLinking] = useState(false);
@@ -224,8 +227,19 @@ function ProductSheet({ product, suppliers, categories, merc, products, onClose 
     const pr = price.trim() === '' ? 0 : num(price);
     if ([th, tg ?? 0, pr].some((v) => Number.isNaN(v) || v < 0)) return setErr('Vérifie les nombres saisis.');
     if (tg !== null && tg < th) return setErr('La quantité voulue doit être au moins égale au seuil.');
+    const ps = packSize.trim() === '' ? null : num(packSize);
+    if (ps !== null && (Number.isNaN(ps) || ps <= 0)) return setErr('Vérifie le contenu du colis.');
+    const packChanged = !!old && (ps !== (old.pack_size ?? null) || (ps !== null && packName.trim().toLowerCase() !== (old.pack_name ?? '')));
     const row = { name: name.trim(), category: category.trim() || 'Bar', unit: unit.trim(), threshold: th, target: tg, unit_price: pr, supplier_id: supplier || null };
-    void (old ? run(() => supabase.from('products').update(row).eq('id', old.id), 'Produit enregistré') : run(() => supabase.from('products').insert(row), 'Produit ajouté'));
+    void (old
+      ? run(async () => {
+        if (packChanged) {
+          const r = await supabase.rpc('set_product_pack', { p_product: old.id, p_size: ps, p_name: packName });
+          if (r.error) return r;
+        }
+        return supabase.from('products').update(row).eq('id', old.id);
+      }, 'Produit enregistré')
+      : run(() => supabase.from('products').insert(row), 'Produit ajouté'));
   }
 
   return (
@@ -274,6 +288,16 @@ function ProductSheet({ product, suppliers, categories, merc, products, onClose 
             </select>
           </Field>
         </div>
+        {old && (
+          <div className="two" data-testid="prod-pack">
+            <Field label="Colis" hint="Paquet, carton, sac…">
+              <input className="in" id="prod-pack-name" value={packName} onChange={(e) => setPackName(e.target.value)} maxLength={30} placeholder="colis" />
+            </Field>
+            <Field label={`${plural(unit || 'unité', 2).replace(/^./, (c) => c.toUpperCase())} par colis`} hint="Rempli tout seul par les bons de livraison. Vide : pas de colis.">
+              <input className="in num" id="prod-pack-size" inputMode="decimal" value={packSize} onChange={(e) => setPackSize(e.target.value)} />
+            </Field>
+          </div>
+        )}
         {err && <p className="err" role="alert">{err}</p>}
         <button className="btn pri block" disabled={busy}>{busy ? <Spinner /> : 'Enregistrer'}</button>
         {old && (

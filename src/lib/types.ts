@@ -273,6 +273,9 @@ export interface Product {
   active: boolean;
   /** Migration 0029 : le produit de la mercuriale Nuba auquel il est relié (nom, catégorie, unité, prix suivent). */
   merc_key?: string | null;
+  /** Migration 0043 : le contenu d'un colis (« 1 paquet = 4 pièces »), dans l'unité du stock, et son nom. */
+  pack_size?: number | null;
+  pack_name?: string;
 }
 
 export interface OrderLine {

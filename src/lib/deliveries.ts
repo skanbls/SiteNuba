@@ -3,7 +3,9 @@
  * de la mercuriale Nuba, et les écarts montrés pendant la vérification. La base refait les contrôles à la
  * validation ; ici, c'est pour les voir tout de suite. Depuis la 0041, la réception se valide toute seule deux
  * minutes après la lecture, sauf si quelqu'un choisit de vérifier d'abord. Depuis la 0042, une marchandise absente
- * de la mercuriale devient un nouveau produit, ajouté à la mercuriale Saveurs Nomades par le script Google.
+ * de la mercuriale devient un nouveau produit, ajouté à la mercuriale Saveurs Nomades par le script Google. Depuis la
+ * 0043, la base convertit chaque ligne lue dans l'unité du stock (colis, g, kg et pièces) ; une ligne dont l'unité ne
+ * colle pas (`unit_issue`) attend qu'une personne indique la quantité, et le contenu des colis est retenu par produit.
  */
 
 export interface MercProduct { key: string; name: string; category: string; supplier: string; unit: string; label: string }
@@ -27,6 +29,17 @@ export interface DeliveryLine {
   new_name?: string;
   new_category?: string;
   new_piece_g?: number | null;
+  /** 0043 : nombre de colis écrit sur le bon, leur nom, leur contenu (bon, ou donné par la personne). */
+  packs?: number | null;
+  pack_name?: string;
+  pack_size?: number | null;
+  /** 0043 : la personne a indiqué la quantité dans l'unité du stock. */
+  unit_ok?: boolean;
+  /** 0043 : ce qui reste à vérifier sur la ligne (vide : rien), calculé par la base. */
+  unit_issue?: string;
+  /** 0043 : le contenu d'un colis retenu pour ce produit. */
+  product_pack?: number | null;
+  product_pack_name?: string | null;
   source: 'scan' | 'order' | 'manual';
   product_name?: string | null;
   product_unit?: string | null;
@@ -121,6 +134,44 @@ export const lineName = (l: DeliveryLine) => l.product_name ?? l.merc_name ?? (l
 export const isNewLine = (l: DeliveryLine) => !!l.new_product && !l.skip && !l.product_id && !l.merc_key && !!(l.new_name ?? '').trim();
 export const lineUnit = (l: DeliveryLine) => l.product_unit || l.merc_unit || l.unit || '';
 
+/** Une ligne dont l'unité ne colle pas avec celle du stock, pas encore vérifiée (0043). */
+export const unitPending = (l: DeliveryLine) => !!l.unit_issue && !l.unit_ok && !l.skip;
+/** L'unité à afficher à côté de la quantité : celle du bon tant que la ligne est à vérifier. */
+export const shownUnit = (l: DeliveryLine) => (unitPending(l) ? l.unit || lineUnit(l) : lineUnit(l));
+
+/** Un colis (paquet, carton, sac, caisse…), comme la famille « colis » de _unit_class() dans la base. */
+export function isPackUnit(unit: string | null | undefined): boolean {
+  return /^(paquet|paquets|pqt|paq|carton|cartons|crt|ctn|colis|caisse|caisses|cs|sac|sacs|boite|boites|bte|btes|barquette|barquettes|pack|packs|lot|lots|fardeau|fardeaux|filet|filets|plateau|plateaux|sachet|sachets|seau|seaux|bidon|bidons|bac|bacs|poche|poches|bocal|bocaux|pot|pots|botte|bottes|cagette|cagettes|palette|palettes)$/
+    .test(prodKey(unit ?? ''));
+}
+
+/** Un mot au pluriel s'il y en a plusieurs (paquets, colis, plateaux) ; kg, g, L, cl et ml ne changent pas. Comme _plural(). */
+export function plural(word: string, n: number): string {
+  if (n <= 1 || /^(kg|g|l|cl|ml)$/i.test(word) || /[sxz]$/.test(word)) return word;
+  return /eau$/.test(word) ? `${word}x` : `${word}s`;
+}
+
+/** « paquet de 4 pièces » : le contenu d'un colis retenu pour un produit. */
+export const packText = (size: number, name: string | null | undefined, unit: string) => `${name || 'colis'} de ${fmtQty(size)} ${plural(unit || 'unité', size)}`;
+
+/** Ce que la vérification d'une ligne demande : le contenu d'un colis, ou la quantité dans l'unité du stock. */
+export function unitAsk(l: DeliveryLine): { mode: 'pack' | 'qty'; word: string; count: number; size: number | null } {
+  const word = (l.pack_name || (isPackUnit(l.unit) ? l.unit.toLowerCase() : '') || 'colis').trim();
+  return { mode: l.packs || isPackUnit(l.unit) ? 'pack' : 'qty', word, count: l.packs ?? l.quantity ?? 0, size: l.pack_size ?? l.product_pack ?? null };
+}
+
+/**
+ * La ligne vérifiée : la quantité dans l'unité du stock (`unit`), avec les colis s'il y en a. Le total de la ligne ne
+ * change pas : le prix unitaire suit la nouvelle quantité (9 € le colis de 6 → 1,50 € la pièce).
+ */
+export function resolveUnit(l: DeliveryLine, quantity: number, unit: string, pack?: { count: number; size: number; name: string }): Partial<DeliveryLine> {
+  const q = Math.round(quantity * 1000) / 1000;
+  const total = l.unit_price !== null && l.quantity ? l.unit_price * l.quantity : null;
+  const patch: Partial<DeliveryLine> = { quantity: q, unit, unit_ok: true, unit_issue: '', unit_price: total !== null && q > 0 ? Math.round((total / q) * 10000) / 10000 : l.unit_price };
+  if (pack) Object.assign(patch, { packs: pack.count, pack_size: pack.size, pack_name: pack.name });
+  return patch;
+}
+
 /**
  * Ce qu'il faut regarder sur une ligne, avant de valider. `refPrice` : le prix connu du produit (s'il est lisible) ;
  * `withOrder` : la livraison répond à une commande de l'appli (sinon, « pas dans la commande » ne veut rien dire) ;
@@ -130,6 +181,8 @@ export function lineFlags(l: DeliveryLine, today: string, refPrice?: number | nu
   const out: { tone: 'bad' | 'warn' | 'info'; text: string }[] = [];
   const q = l.quantity ?? 0;
   if (l.skip) return [l.unmatched ? { tone: 'bad', text: 'Pas trouvé : pas entré en stock' } : { tone: 'info', text: 'Pas suivi en stock' }];
+  // La quantité n'est pas encore dans l'unité du stock : les autres contrôles n'auraient pas de sens.
+  if (unitPending(l)) return [{ tone: 'bad', text: 'Unité à vérifier' }];
   if (isNewLine(l)) {
     if (q > 0) out.push({ tone: 'info', text: 'Nouveau : sera ajouté à la mercuriale' });
   } else if (l.new_product && (l.product_id || l.merc_key)) {

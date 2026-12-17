@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { additionState, autoState, fmtLeft, isFee, isNewLine, lineFlags, lineName, linesTotal, prodKey, scanErrorText, searchProducts, type DeliveryLine } from './deliveries';
+import { additionState, autoState, fmtLeft, isFee, isNewLine, isPackUnit, lineFlags, lineName, linesTotal, packText, plural, prodKey, resolveUnit, scanErrorText, searchProducts, shownUnit, unitAsk, unitPending, type DeliveryLine } from './deliveries';
 
 const line = (o: Partial<DeliveryLine>): DeliveryLine => ({ label: '', product_id: 'p1', merc_key: null, quantity: 1, unit: '', unit_price: null, lot: '', use_by: null, ordered: null, skip: false, source: 'scan', ...o });
 
@@ -80,5 +80,43 @@ describe('réception des livraisons', () => {
     expect(additionState({ ...a, status: 'exists', sheet_row: 12, seen_at: 'x' }).text).toBe('Déjà dans Saveurs Nomades (ligne 12)');
     expect(additionState({ ...a, status: 'error', message: 'PRIX INGREDIENTS est plein' })).toEqual({ tone: 'bad', text: 'Pas encore écrit : PRIX INGREDIENTS est plein' });
     expect(additionState({ ...a, status: 'cancelled' }).tone).toBe('info');
+  });
+  it('colis et unités : la ligne à vérifier, puis la quantité dans l\'unité du stock (0043)', () => {
+    expect(isPackUnit('Paquet')).toBe(true);
+    expect(isPackUnit('CRT')).toBe(true);
+    expect(isPackUnit('caisses')).toBe(true);
+    expect(isPackUnit('pièce')).toBe(false);
+    expect(isPackUnit('kg')).toBe(false);
+    expect(plural('paquet', 2)).toBe('paquets');
+    expect(plural('colis', 3)).toBe('colis');
+    expect(plural('plateau', 2)).toBe('plateaux');
+    expect(plural('pièce', 4)).toBe('pièces');
+    expect(plural('kg', 4)).toBe('kg');
+    expect(plural('L', 4)).toBe('L');
+    expect(plural('paquet', 1)).toBe('paquet');
+    expect(packText(4, 'paquet', 'pièce')).toBe('paquet de 4 pièces');
+    expect(packText(6, '', 'L')).toBe('colis de 6 L');
+    // La burrata arrive en 3 colis, sans leur contenu : à vérifier, rien d'autre ne compte.
+    const colis = line({ product_id: 'b1', product_unit: 'pièce', quantity: 3, unit: 'colis', unit_price: 9, packs: 3, pack_name: 'colis',
+      unit_issue: 'Le bon compte 3 colis. Combien de pièces par colis ?', ordered: 12 });
+    expect(unitPending(colis)).toBe(true);
+    expect(shownUnit(colis)).toBe('colis');
+    expect(lineFlags(colis, '2026-11-25').map((f) => f.text)).toEqual(['Unité à vérifier']);
+    expect(unitAsk(colis)).toEqual({ mode: 'pack', word: 'colis', count: 3, size: null });
+    // 6 pièces par colis : 18 pièces, 1,50 € la pièce (le total de la ligne ne change pas).
+    const fait = { ...colis, ...resolveUnit(colis, 18, 'pièce', { count: 3, size: 6, name: 'colis' }) };
+    expect(fait).toMatchObject({ quantity: 18, unit: 'pièce', unit_price: 1.5, packs: 3, pack_size: 6, unit_ok: true });
+    expect(unitPending(fait)).toBe(false);
+    expect(shownUnit(fait)).toBe('pièce');
+    expect(lineFlags(fait, '2026-11-25').map((f) => f.text)).toEqual(['Commandé 12']);
+    // Le contenu déjà retenu pour le produit est proposé ; des paquets lus comme des pièces demandent aussi un contenu.
+    expect(unitAsk(line({ quantity: 2, unit: 'pièce', packs: 2, pack_name: 'paquet', product_pack: 4 }))).toEqual({ mode: 'pack', word: 'paquet', count: 2, size: 4 });
+    // De la farine comptée en pièces : la quantité en kg, le prix suit.
+    const farine = line({ product_unit: 'kg', quantity: 2, unit: 'pièce', unit_price: 3, unit_issue: 'Le bon compte en pièces…' });
+    expect(unitAsk(farine).mode).toBe('qty');
+    expect(resolveUnit(farine, 2.5, 'kg')).toMatchObject({ quantity: 2.5, unit: 'kg', unit_price: 2.4, unit_ok: true });   // 2 × 3 € = 6 € pour 2,5 kg
+    expect(resolveUnit({ ...farine, unit_price: null }, 2.5, 'kg').unit_price).toBeNull();
+    expect(unitPending({ ...colis, skip: true })).toBe(false);
+    expect(unitPending({ ...colis, unit_issue: '' })).toBe(false);
   });
 });
