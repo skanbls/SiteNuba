@@ -18,6 +18,10 @@
  *
  * Dans « Contenu du site » (le fichier qui alimente le site web) : Programmation, Chaque semaine,
  * Exposition et Œuvres, tels qu'ils s'affichent (les dates en AAAA-MM-JJ). La base en fait des événements.
+ *
+ * Une seule écriture dans les mercuriales (0042, choix du gérant) : les nouveaux produits lus sur les bons de
+ * livraison sont ajoutés en bas de PRIX INGREDIENTS de Saveurs Nomades (catégorie, ingrédient, unité, poids d'une
+ * pièce), avec leur prix dans HISTORIQUE PRIX. Aucune ligne existante n'est changée, aucune formule touchée.
  */
 
 /**
@@ -73,6 +77,8 @@ export function buildAppsScript(o: ScriptOptions): string {
     adresseCaisse: `${o.url.replace(/\/$/, '')}/rest/v1/rpc/closings_weekly`,
     adresseVentes: `${o.url.replace(/\/$/, '')}/rest/v1/rpc/closings_daily`,
     adresseProduits: `${o.url.replace(/\/$/, '')}/rest/v1/rpc/sync_merc_products`,
+    adresseAjouts: `${o.url.replace(/\/$/, '')}/rest/v1/rpc/merc_additions_pending`,
+    adresseAjoutsFaits: `${o.url.replace(/\/$/, '')}/rest/v1/rpc/merc_additions_done`,
     adresseDocuments: `${o.url.replace(/\/$/, '')}/rest/v1/rpc/drive_plan`,
     adresseDocumentsFaits: `${o.url.replace(/\/$/, '')}/rest/v1/rpc/drive_done`,
     adresseStockage: `${o.url.replace(/\/$/, '')}/storage/v1/object/staff-docs/`,
@@ -85,7 +91,8 @@ export function buildAppsScript(o: ScriptOptions): string {
  * Nuba Gestion : envoie les mercuriales Saveurs Nomades, Comptoir Méditerranéen et Nuba,
  * le tableau de bord financier, le contenu du site (programmation, exposition) et une copie
  * du dossier Drive des salariés vers l'appli ; recopie les ventes de chaque jour (Zelty)
- * dans l'onglet « Ventes du jour » du tableau de bord.
+ * dans l'onglet « Ventes du jour » du tableau de bord ; ajoute en bas de la mercuriale Saveurs Nomades
+ * les nouveaux produits lus sur les bons de livraison (PRIX INGREDIENTS et HISTORIQUE PRIX).
  * Généré par l'appli (Administration, Mercuriales) le ${o.date}.
  *
  * Mise en route, une seule fois :
@@ -177,6 +184,11 @@ function nubaEnvoyer_(force) {
       erreurs.push(marque + ' : ' + (e && e.message ? e.message : e));
     }
   });
+  // Les nouveaux produits lus sur les bons de livraison : une ligne en bas de la mercuriale Saveurs Nomades,
+  // avant d'envoyer le catalogue (PRIX INGREDIENTS de la mercuriale Nuba en est la copie).
+  if (NUBA.mercuriales.saveurs_nomades && NUBA.mercuriales.nuba) {
+    try { nubaAjoutsEnvoyer_(); } catch (e) { erreurs.push('nouveaux produits : ' + (e && e.message ? e.message : e)); }
+  }
   // Les produits de la mercuriale Nuba (onglet PRIX INGREDIENTS) : le catalogue des stocks.
   if (NUBA.mercuriales.nuba) {
     try { nubaProduitsEnvoyer_(props, force); } catch (e) { erreurs.push('produits : ' + (e && e.message ? e.message : e)); }
@@ -209,7 +221,7 @@ function nubaRaison_(res, code, corps, marque) {
   if (res && res.error === 'payload') return 'contenu illisible (onglet renommé ou vidé ?).';
   if (res && res.error === 'empty') return "le dossier des salariés paraît vide : rien n'a été retiré. Vérifie son lien dans l'appli.";
   if (res && res.error === 'db') return 'refusé par la base : ' + res.message;
-  if (code === 404) return "l'appli attend la mise à jour " + ({ nuba: '0017', tableau: '0019', site: '0024', caisse: '0026', planning: '0027', documents: '0028', produits: '0029', ventes: '0035' }[marque] || '0011') + ' de sa base.';
+  if (code === 404) return "l'appli attend la mise à jour " + ({ nuba: '0017', tableau: '0019', site: '0024', caisse: '0026', planning: '0027', documents: '0028', produits: '0029', ventes: '0035', ajouts: '0042' }[marque] || '0011') + ' de sa base.';
   return 'réponse ' + code + ' : ' + String(corps).slice(0, 200);
 }
 
@@ -846,6 +858,121 @@ function nubaProduitsEnvoyer_(props, force) {
   props.setProperty('nuba_empreinte_produits', empreinte);
   props.setProperty('nuba_envoi_produits', String(Date.now()));
   console.log('Nuba, produits de la mercuriale envoyés : ' + JSON.stringify(res.counts));
+}
+
+// ---------- Nouveaux produits lus sur les bons de livraison : ajoutés à la mercuriale Saveurs Nomades ----------
+// Pour chacun : une ligne en bas de PRIX INGREDIENTS (catégorie, ingrédient, unité d'achat, poids d'une pièce) et son
+// prix dans HISTORIQUE PRIX (date du bon, prix, fournisseur, document). Seules ces cases sont écrites : aucune ligne
+// existante n'est changée, aucune formule n'est touchée ; la feuille calcule le reste. Un nom déjà présent n'est pas
+// ajouté une deuxième fois (son prix part seulement s'il n'a encore aucune ligne dans HISTORIQUE PRIX).
+function nubaCle_(t) {
+  return nubaSansAccent_(t).replace(/œ/g, 'oe').replace(/æ/g, 'ae').replace(/[^a-z0-9]+/g, ' ').trim();
+}
+
+/** Ligne de titres (parmi les 6 premières, celle qui a « Ingrédient ») et colonnes retrouvées par leur titre. */
+function nubaTitresAjout_(d, regles) {
+  for (var i = 0; i < Math.min(d.length, 6); i++) {
+    var col = {};
+    d[i].forEach(function (c, j) {
+      var t = nubaSansAccent_(c).replace(/[’']/g, ' ');
+      Object.keys(regles).forEach(function (k) { if (col[k] === undefined && regles[k](t)) col[k] = j; });
+    });
+    if (col.nom !== undefined) return { h: i, col: col };
+  }
+  return null;
+}
+
+/** Dernière ligne remplie (index dans d) de la colonne, sous les titres ; et les noms déjà présents (clé → n° de ligne). */
+function nubaNomsAjout_(d, h, c) {
+  var noms = {}, derniere = h;
+  for (var r = h + 1; r < d.length; r++) {
+    var t = String(d[r][c] || '').trim();
+    if (!t) continue;
+    noms[nubaCle_(t)] = r + 1;
+    derniere = r;
+  }
+  return { noms: noms, derniere: derniere };
+}
+
+function nubaAjoutsEnvoyer_() {
+  var rep = UrlFetchApp.fetch(NUBA.adresseAjouts, {
+    method: 'post', contentType: 'application/json', muteHttpExceptions: true,
+    headers: { apikey: NUBA.clePublique }, payload: JSON.stringify({ p_key: NUBA.cleSynchro })
+  });
+  if (rep.getResponseCode() === 404) return;   // base pas encore à jour (0042) : rien à écrire
+  var corps = rep.getContentText();
+  var res = null;
+  try { res = JSON.parse(corps); } catch (e) { res = null; }
+  if (rep.getResponseCode() !== 200 || !res || res.ok !== true) throw new Error(nubaRaison_(res, rep.getResponseCode(), corps, 'ajouts'));
+  var liste = res.additions || [];
+  if (!liste.length) return;
+  var ss = SpreadsheetApp.openById(NUBA.mercuriales.saveurs_nomades);
+  var prix = ss.getSheetByName('PRIX INGREDIENTS');
+  var hist = ss.getSheetByName('HISTORIQUE PRIX');
+  var faits = [];
+  var tp = prix ? nubaTitresAjout_(prix.getDataRange().getDisplayValues(), {
+    cat: function (t) { return t === 'categorie'; },
+    nom: function (t) { return t === 'ingredient'; },
+    unite: function (t) { return t.indexOf('unite d achat') === 0; },
+    poids: function (t) { return t.indexOf('poids d une piece') === 0; }
+  }) : null;
+  if (!tp) {
+    liste.forEach(function (a) { faits.push({ id: a.id, status: 'error', message: "Onglet PRIX INGREDIENTS (colonne « Ingrédient ») introuvable dans la mercuriale Saveurs Nomades." }); });
+    nubaAppel_(NUBA.adresseAjoutsFaits, { p_key: NUBA.cleSynchro, p_done: faits }, 'ajouts');
+    return;
+  }
+  var lp = nubaNomsAjout_(prix.getDataRange().getDisplayValues(), tp.h, tp.col.nom);
+  var th = hist ? nubaTitresAjout_(hist.getDataRange().getDisplayValues(), {
+    date: function (t) { return t === 'date'; },
+    nom: function (t) { return t === 'ingredient'; },
+    ancien: function (t) { return t.indexOf('ancien prix') === 0; },
+    nouveau: function (t) { return t.indexOf('nouveau prix') === 0; },
+    fournisseur: function (t) { return t.indexOf('fournisseur') === 0; },
+    document: function (t) { return t.indexOf('document') === 0; }
+  }) : null;
+  if (th && (th.col.date === undefined || th.col.nouveau === undefined)) th = null;
+  var lh = th ? nubaNomsAjout_(hist.getDataRange().getDisplayValues(), th.h, th.col.nom) : null;
+  liste.forEach(function (a) {
+    try {
+      var cle = nubaCle_(a.name);
+      var deja = lp.noms[cle];
+      var ligne = deja;
+      if (!deja) {
+        ligne = lp.derniere + 2;
+        if (ligne > prix.getMaxRows()) {
+          throw new Error('PRIX INGREDIENTS est plein (' + prix.getMaxRows() + " lignes) : ajoute des lignes en bas de l'onglet en prolongeant ses formules, le produit sera écrit au passage suivant.");
+        }
+        if (tp.col.cat !== undefined && a.category) prix.getRange(ligne, tp.col.cat + 1).setValue(a.category);
+        prix.getRange(ligne, tp.col.nom + 1).setValue(a.name);
+        if (tp.col.unite !== undefined && a.unit) prix.getRange(ligne, tp.col.unite + 1).setValue(a.unit);
+        if (tp.col.poids !== undefined && a.piece_g) prix.getRange(ligne, tp.col.poids + 1).setValue(Number(a.piece_g));
+        lp.noms[cle] = ligne;
+        lp.derniere = ligne - 1;
+      }
+      var note = '';
+      if (!th) note = 'prix non écrit : onglet HISTORIQUE PRIX (colonnes Date, Ingrédient, Nouveau prix) introuvable';
+      else if (a.price === null || a.price === undefined) note = 'prix absent du bon';
+      else if (!lh.noms[cle]) {
+        var lg = lh.derniere + 2;
+        if (lg > hist.getMaxRows()) hist.insertRowsAfter(hist.getMaxRows(), lg - hist.getMaxRows());
+        var j = String(a.date || '').split('-');
+        hist.getRange(lg, th.col.date + 1).setValue(j.length === 3 ? new Date(Number(j[0]), Number(j[1]) - 1, Number(j[2])) : new Date());
+        hist.getRange(lg, th.col.nom + 1).setValue(a.name);
+        if (th.col.ancien !== undefined) hist.getRange(lg, th.col.ancien + 1).setValue(Number(a.price));
+        hist.getRange(lg, th.col.nouveau + 1).setValue(Number(a.price));
+        if (th.col.fournisseur !== undefined && a.supplier) hist.getRange(lg, th.col.fournisseur + 1).setValue(a.supplier);
+        if (th.col.document !== undefined) hist.getRange(lg, th.col.document + 1).setValue(a.document || '');
+        lh.noms[cle] = lg;
+        lh.derniere = lg - 1;
+      }
+      faits.push({ id: a.id, status: deja ? 'exists' : 'written', row: ligne, message: deja ? 'déjà dans PRIX INGREDIENTS' + (note ? ' ; ' + note : '') : note });
+    } catch (e) {
+      faits.push({ id: a.id, status: 'error', message: String(e && e.message ? e.message : e).slice(0, 300) });
+    }
+  });
+  SpreadsheetApp.flush();
+  var fin = nubaAppel_(NUBA.adresseAjoutsFaits, { p_key: NUBA.cleSynchro, p_done: faits }, 'ajouts');
+  console.log('Nuba, nouveaux produits écrits dans Saveurs Nomades : ' + JSON.stringify(fin.counts));
 }
 
 // ---------- Dossier des salariés : copie des fichiers du Drive dans l'appli ----------

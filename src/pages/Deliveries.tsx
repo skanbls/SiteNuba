@@ -5,7 +5,7 @@ import { Icon } from '../components/Icon';
 import { ProductPicker, type Picked } from '../components/ProductPicker';
 import { Field, Layout, Loading, Section, Sheet, Spinner, useToast } from '../components/ui';
 import { useDeliveries, useMercProducts, useOrders, useProducts, useSuppliers } from '../lib/data';
-import { autoState, fmtLeft, fmtQty, lineFlags, lineName, linesTotal, lineUnit, scanErrorText, type Delivery, type DeliveryLine, type MercProduct } from '../lib/deliveries';
+import { autoState, fmtLeft, fmtQty, isNewLine, lineFlags, lineName, linesTotal, lineUnit, MERC_UNITS, scanErrorText, type Delivery, type DeliveryLine, type MercProduct } from '../lib/deliveries';
 import type { Product } from '../lib/types';
 import { resizePhoto } from '../lib/process';
 import { frError, supabase } from '../lib/supabase';
@@ -146,16 +146,21 @@ function DeliveryHome({ onOpen }: { onOpen: (id: string) => void }) {
         <div className="list">
           {list.isLoading && <p className="empty"><Spinner /></p>}
           {!list.isLoading && done.length === 0 && <p className="empty">Aucune livraison réceptionnée pour l'instant.</p>}
-          {done.map((d) => (
-            <button type="button" className="row" key={d.id} data-delivery={d.supplier_name || 'Livraison'} onClick={() => onOpen(d.id)}>
-              <span className="grow"><span className="t">{d.supplier_name || 'Fournisseur'}</span>
-                <span className="sub">{d.received_at ? `${fmtDayLong(d.received_at)} à ${fmtTime(d.received_at)}` : ''}{d.bl_number ? ` · BL ${d.bl_number}` : ''}{d.auto ? " · d'après la photo" : ''}</span></span>
-              <span className="end">
-                {d.ok === false ? <span className="pill bad">Problème</span> : d.issues.length > 0 ? <span className="pill warn">{d.issues.length} écart{d.issues.length > 1 ? 's' : ''}</span> : <span className="pill ok">Conforme</span>}
-                <span className="chev"><Icon name="chev" size={18} /></span>
-              </span>
-            </button>
-          ))}
+          {done.map((d) => {
+            // Un nouveau produit ajouté à la mercuriale n'est pas un écart : il se compte à part.
+            const gaps = d.issues.filter((i) => i.kind !== 'new').length;
+            const added = d.issues.length - gaps;
+            return (
+              <button type="button" className="row" key={d.id} data-delivery={d.supplier_name || 'Livraison'} onClick={() => onOpen(d.id)}>
+                <span className="grow"><span className="t">{d.supplier_name || 'Fournisseur'}</span>
+                  <span className="sub">{d.received_at ? `${fmtDayLong(d.received_at)} à ${fmtTime(d.received_at)}` : ''}{d.bl_number ? ` · BL ${d.bl_number}` : ''}{d.auto ? " · d'après la photo" : ''}{added ? ` · ${added} nouveau${added > 1 ? 'x' : ''} produit${added > 1 ? 's' : ''}` : ''}</span></span>
+                <span className="end">
+                  {d.ok === false ? <span className="pill bad">Problème</span> : gaps > 0 ? <span className="pill warn">{gaps} écart{gaps > 1 ? 's' : ''}</span> : <span className="pill ok">Conforme</span>}
+                  <span className="chev"><Icon name="chev" size={18} /></span>
+                </span>
+              </button>
+            );
+          })}
         </div>
       </Section>
     </>
@@ -217,6 +222,7 @@ function DeliveryView({ id, onBack }: { id: string; onBack: () => void }) {
       void qc.invalidateQueries({ queryKey: ['products'] });
       void qc.invalidateQueries({ queryKey: ['orders'] });
       void qc.invalidateQueries({ queryKey: ['deliveries'] });
+      void qc.invalidateQueries({ queryKey: ['merc'] });
     }
     wasDraft.current = d.status === 'draft';
   }, [d?.status, qc]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -234,7 +240,8 @@ function DeliveryView({ id, onBack }: { id: string; onBack: () => void }) {
   const today = serviceDay();
   const total = linesTotal(lines);
   const blTotal = num(meta.bl_total_ht);
-  const unmatched = lines.filter((l) => !l.skip && !l.product_id && !l.merc_key && (l.quantity ?? 0) > 0).length;
+  const unmatched = lines.filter((l) => !l.skip && !l.product_id && !l.merc_key && !isNewLine(l) && (l.quantity ?? 0) > 0).length;
+  const newOnes = lines.filter((l) => isNewLine(l) && (l.quantity ?? 0) > 0).length;
   const edit = (i: number, patch: Partial<DeliveryLine>) => { setDirty(true); setLines((a) => a.map((l, j) => (j === i ? { ...l, ...patch } : l))); };
 
   async function refresh() {
@@ -289,6 +296,7 @@ function DeliveryView({ id, onBack }: { id: string; onBack: () => void }) {
   const payload = () => lines.map((l) => ({
     label: l.label, product_id: l.product_id, merc_key: l.merc_key, quantity: l.quantity, unit: lineUnit(l), unit_price: l.unit_price,
     lot: l.lot, use_by: l.use_by, ordered: l.ordered, skip: l.skip, source: l.source,
+    new_product: !!l.new_product, new_name: l.new_name ?? '', new_category: l.new_category ?? '', new_piece_g: l.new_piece_g ?? null,
   }));
   const metaPayload = () => ({ bl_number: meta.bl_number, bl_date: meta.bl_date, bl_total_ht: meta.bl_total_ht });
 
@@ -313,6 +321,7 @@ function DeliveryView({ id, onBack }: { id: string; onBack: () => void }) {
     await qc.invalidateQueries({ queryKey: ['products'] });
     await qc.invalidateQueries({ queryKey: ['orders'] });
     await qc.invalidateQueries({ queryKey: ['tasks'] });
+    await qc.invalidateQueries({ queryKey: ['merc'] });   // nouveaux produits de la mercuriale (0042)
     await refresh();
     toast('Livraison réceptionnée, stock mis à jour');
   }
@@ -374,7 +383,7 @@ function DeliveryView({ id, onBack }: { id: string; onBack: () => void }) {
 
   function pick(p: Picked) {
     setDirty(true);
-    const patch = { product_id: p.product_id, merc_key: p.product_id ? null : p.merc_key, product_name: p.product_id ? p.name : null, merc_name: p.product_id ? null : p.name, product_unit: p.unit, merc_unit: p.unit };
+    const patch = { product_id: p.product_id, merc_key: p.product_id ? null : p.merc_key, product_name: p.product_id ? p.name : null, merc_name: p.product_id ? null : p.name, product_unit: p.unit, merc_unit: p.unit, new_product: false };
     if (editing === 'new') setLines((a) => [...a, { label: '', quantity: null, unit: p.unit, unit_price: null, lot: '', use_by: null, ordered: null, skip: false, source: 'manual', ...patch }]);
     else if (typeof editing === 'number') edit(editing, { ...patch, skip: false });
     setEditing(null);
@@ -399,7 +408,7 @@ function DeliveryView({ id, onBack }: { id: string; onBack: () => void }) {
         <div className="list" data-testid="delivery-issues">
           {d.issues.map((i, k) => (
             <div className="row" key={k} data-issue={i.kind}>
-              <span className="drive-ico"><Icon name="alert" size={18} /></span>
+              <span className="drive-ico"><Icon name={i.kind === 'new' ? 'plus' : 'alert'} size={18} /></span>
               <span className="grow"><span className="t">{i.product || 'Bon de livraison'}</span><span className="sub">{i.text}</span></span>
             </div>
           ))}
@@ -458,6 +467,7 @@ function DeliveryView({ id, onBack }: { id: string; onBack: () => void }) {
                 <div className="grow">
                   <span className="t">{name || (editable || !l.label ? <span style={{ color: editable ? 'var(--bad)' : undefined }}>{editable ? 'Produit à choisir' : 'Ligne du bon'}</span> : l.label)}</span>
                   <span className="sub">{[l.label && name && l.label.toLowerCase() !== name.toLowerCase() ? `Sur le bon : ${l.label}` : !name && editable ? l.label : '',
+                    isNewLine(l) && l.new_category ? l.new_category : '',
                     l.unit_price !== null ? `${euro(l.unit_price)} HT` : '', l.lot ? `lot ${l.lot}` : '', l.merc_key && !l.product_id ? 'sera suivi en stock' : ''].filter(Boolean).join(' · ')}</span>
                   {flags.length > 0 && <span className="sub" style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 4 }}>{flags.map((f) => <span key={f.text} className={`pill ${f.tone}`}>{f.text}</span>)}</span>}
                 </div>
@@ -474,7 +484,8 @@ function DeliveryView({ id, onBack }: { id: string; onBack: () => void }) {
         </div>
         {editable && <button type="button" className="btn sm" style={{ alignSelf: 'flex-start' }} onClick={() => setEditing('new')}><Icon name="plus" size={16} />Ajouter un produit</button>}
         {fixable && <p className="note">Une ligne mal lue ? Touche sa roue pour la corriger : le stock et la commande suivent.</p>}
-        {editable && unmatched > 0 && <p className="note"><span className="pill bad">{unmatched}</span> ligne{unmatched > 1 ? 's' : ''} sans produit : touche la roue pour choisir le produit de la mercuriale, ou marque « pas suivi en stock » (transport, consigne…).</p>}
+        {editable && unmatched > 0 && <p className="note"><span className="pill bad">{unmatched}</span> ligne{unmatched > 1 ? 's' : ''} sans produit : touche la roue pour choisir le produit de la mercuriale, coche « nouveau produit », ou marque « pas suivi en stock » (transport, consigne…).</p>}
+        {draft && newOnes > 0 && <p className="note" data-new-products={newOnes}><span className="pill info">{newOnes}</span> nouveau{newOnes > 1 ? 'x' : ''} produit{newOnes > 1 ? 's' : ''} : à la validation, {newOnes > 1 ? 'ils entrent' : 'il entre'} en stock et dans la mercuriale (en bas de Saveurs Nomades, avec le prix du bon). Le gérant remplit les allergènes.</p>}
       </Section>
 
       {reportable && (
@@ -635,12 +646,43 @@ function LineSheet({ line, products, merc, onChange, onPick, onRemove, onClose }
 }) {
   const [choosing, setChoosing] = useState(false);
   const name = lineName(line);
+  const linked = !!(line.product_id || line.merc_key);
+  const categories = useMemo(() => [...new Set(merc.map((m) => m.category).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'fr')), [merc]);
   if (choosing) return <ProductPicker title="Quel produit ?" products={products} merc={merc} onPick={(p) => { setChoosing(false); onPick(p); }} onClose={() => setChoosing(false)} />;
   return (
     <Sheet title={name || line.label || 'Ligne du bon'} onClose={onClose}>
       <div className="form">
         {line.label && <p className="note">Sur le bon : « {line.label} »</p>}
-        <button type="button" className="btn block" id="line-product" onClick={() => setChoosing(true)}>{name ? `Produit : ${name} (changer)` : 'Choisir le produit dans la mercuriale'}</button>
+        <button type="button" className="btn block" id="line-product" onClick={() => setChoosing(true)}>{linked ? `Produit : ${name} (changer)` : 'Choisir le produit dans la mercuriale'}</button>
+        {!linked && (
+          <label className="row" style={{ padding: 0, gap: 10 }}>
+            <input id="line-new" type="checkbox" checked={!!line.new_product}
+              onChange={(e) => onChange({ new_product: e.target.checked, skip: e.target.checked ? false : line.skip, new_name: line.new_name || (e.target.checked ? line.label : '') })}
+              style={{ width: 22, height: 22, flex: 'none' }} />
+            <span className="grow"><span className="t">Nouveau produit</span><span className="sub">Pas dans la mercuriale : il y est ajouté à la validation (en bas de Saveurs Nomades, avec le prix du bon).</span></span>
+          </label>
+        )}
+        {!linked && line.new_product && (
+          <>
+            <Field label="Nom dans la mercuriale" hint="Court et clair, comme les autres produits : « Burrata 125 g ».">
+              <input className="in" id="line-new-name" value={line.new_name ?? ''} maxLength={120} onChange={(e) => onChange({ new_name: e.target.value })} />
+            </Field>
+            <div className="two">
+              <Field label="Catégorie">
+                <select className="in" id="line-new-category" value={categories.find((c) => c.toLowerCase() === (line.new_category ?? '').toLowerCase()) ?? ''} onChange={(e) => onChange({ new_category: e.target.value })}>
+                  <option value="">À choisir plus tard</option>
+                  {categories.map((c) => <option key={c} value={c}>{c}</option>)}
+                </select>
+              </Field>
+              <Field label="Unité d'achat">
+                <select className="in" id="line-new-unit" value={MERC_UNITS.includes(line.unit as never) ? line.unit : ''} onChange={(e) => onChange({ unit: e.target.value })}>
+                  {!MERC_UNITS.includes(line.unit as never) && <option value="">{line.unit || '—'}</option>}
+                  {MERC_UNITS.map((u) => <option key={u} value={u}>{u}</option>)}
+                </select>
+              </Field>
+            </div>
+          </>
+        )}
         <div className="two">
           <Field label={`Prix unitaire HT${lineUnit(line) ? ` (par ${lineUnit(line)})` : ''}`}>
             <input className="in num" id="line-price" inputMode="decimal" value={str(line.unit_price)} onChange={(e) => onChange({ unit_price: num(e.target.value) })} />
@@ -651,7 +693,7 @@ function LineSheet({ line, products, merc, onChange, onPick, onRemove, onClose }
           <input className="in" id="line-use-by" type="date" value={line.use_by ?? ''} onChange={(e) => onChange({ use_by: e.target.value || null })} />
         </Field>
         <label className="row" style={{ padding: 0, gap: 10 }}>
-          <input id="line-skip" type="checkbox" checked={line.skip} onChange={(e) => onChange({ skip: e.target.checked })} style={{ width: 22, height: 22, flex: 'none' }} />
+          <input id="line-skip" type="checkbox" checked={line.skip} onChange={(e) => onChange({ skip: e.target.checked, new_product: e.target.checked ? false : line.new_product })} style={{ width: 22, height: 22, flex: 'none' }} />
           <span className="grow"><span className="t">Pas suivi en stock</span><span className="sub">Transport, consigne, remise : la ligne reste sur le bon, sans toucher au stock.</span></span>
         </label>
         <button type="button" className="btn pri block" onClick={onClose}>OK</button>

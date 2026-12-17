@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { autoState, fmtLeft, isFee, lineFlags, linesTotal, prodKey, scanErrorText, searchProducts, type DeliveryLine } from './deliveries';
+import { additionState, autoState, fmtLeft, isFee, isNewLine, lineFlags, lineName, linesTotal, prodKey, scanErrorText, searchProducts, type DeliveryLine } from './deliveries';
 
 const line = (o: Partial<DeliveryLine>): DeliveryLine => ({ label: '', product_id: 'p1', merc_key: null, quantity: 1, unit: '', unit_price: null, lot: '', use_by: null, ordered: null, skip: false, source: 'scan', ...o });
 
@@ -54,5 +54,31 @@ describe('réception des livraisons', () => {
     expect(t({ product_id: null, label: 'FROMAGE MYSTERE' })).toEqual(['Pas trouvé : ne sera pas entré en stock']);
     expect(t({ product_id: null, label: 'Frais de port' })).toEqual(['Pas suivi en stock']);
     expect(lineFlags(line({ product_id: null, skip: true, unmatched: true }), '2026-11-25').map((f) => f.text)).toEqual(['Pas trouvé : pas entré en stock']);
+  });
+  it('nouveau produit : sera ajouté à la mercuriale, puis y est', () => {
+    const neuf = line({ product_id: null, label: 'BURRATA 125G X6', new_product: true, new_name: 'Burrata test', new_category: 'CREMERIE' });
+    expect(isNewLine(neuf)).toBe(true);
+    expect(lineName(neuf)).toBe('Burrata test');
+    // Ni « produit à choisir » à la main, ni « pas trouvé » en automatique.
+    expect(lineFlags(neuf, '2026-11-25', null, false).map((f) => f.text)).toEqual(['Nouveau : sera ajouté à la mercuriale']);
+    expect(lineFlags(neuf, '2026-11-25').map((f) => f.text)).toEqual(['Nouveau : sera ajouté à la mercuriale', 'Pas dans la commande']);
+    expect(lineFlags(neuf, '2026-11-25', null, false, true).map((f) => f.text)).toEqual(['Nouveau : sera ajouté à la mercuriale']);
+    expect(isNewLine({ ...neuf, new_name: '  ' })).toBe(false);
+    expect(isNewLine({ ...neuf, skip: true })).toBe(false);
+    expect(lineName({ ...neuf, new_product: false })).toBe('');
+    // Après la validation : relié au produit créé.
+    const fait = { ...neuf, product_id: 'p9', merc_key: 'burrata test', product_name: 'Burrata test' };
+    expect(isNewLine(fait)).toBe(false);
+    expect(lineFlags(fait, '2026-11-25', null, false).map((f) => f.text)).toEqual(['Nouveau dans la mercuriale']);
+    expect(lineFlags({ ...fait, new_product: false }, '2026-11-25', null, false)).toEqual([]);
+  });
+  it("dit où en est l'ajout dans Saveurs Nomades", () => {
+    const a = { status: 'pending' as const, sheet_row: null, seen_at: null, message: '' };
+    expect(additionState(a)).toEqual({ tone: 'warn', text: 'En attente du script Google (10 minutes au plus)' });
+    expect(additionState({ ...a, status: 'written', sheet_row: 417 }).text).toBe('Écrit dans Saveurs Nomades, ligne 417 · bientôt dans la mercuriale Nuba');
+    expect(additionState({ ...a, status: 'written', sheet_row: 417, seen_at: '2026-12-15T10:00:00Z' })).toEqual({ tone: 'ok', text: 'Écrit dans Saveurs Nomades, ligne 417' });
+    expect(additionState({ ...a, status: 'exists', sheet_row: 12, seen_at: 'x' }).text).toBe('Déjà dans Saveurs Nomades (ligne 12)');
+    expect(additionState({ ...a, status: 'error', message: 'PRIX INGREDIENTS est plein' })).toEqual({ tone: 'bad', text: 'Pas encore écrit : PRIX INGREDIENTS est plein' });
+    expect(additionState({ ...a, status: 'cancelled' }).tone).toBe('info');
   });
 });

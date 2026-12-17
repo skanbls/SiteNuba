@@ -32,13 +32,14 @@ function driveApp(root: FakeFolder) {
 }
 
 type Sent = { url: string; method: string; body: { p_key: string; p_payload: Record<string, unknown>; p_done?: unknown }; bytes?: string; contentType?: string; headers: Record<string, string> };
-function fakeGoogle(files: Record<string, { name: string; tabs: Record<string, Cell[][]> }>, answer: string | ((url: string, method: string) => string) = '{"ok":true,"counts":{}}', drive?: FakeFolder) {
+function fakeGoogle(files: Record<string, { name: string; tabs: Record<string, Cell[][]>; max?: Record<string, number> }>, answer: string | ((url: string, method: string) => string) = '{"ok":true,"counts":{}}', drive?: FakeFolder) {
   const notes = new Map<string, string>();
   const sent: Sent[] = [];
   const props = new Map<string, string>();
   const triggers: { fn: string }[] = [{ fn: 'envoyerSiChangement' }, { fn: 'autreChose' }];
   const g = {
     SpreadsheetApp: {
+      flush: () => {},
       openById: (id: string) => {
         const f = files[id];
         if (!f) throw new Error('fichier introuvable ' + id);
@@ -52,8 +53,14 @@ function fakeGoogle(files: Record<string, { name: string; tabs: Record<string, C
             getRange: (r: number, c: number) => ({
               getNote: () => notes.get(`${n}!${r},${c}`) ?? '',
               setNote: (x: string) => notes.set(`${n}!${r},${c}`, x),
-              setValue: (v: Plain) => { f.tabs[n][r - 1][c - 1] = v; },
+              setValue: (v: Plain) => {
+                if (r > (f.max?.[n] ?? Infinity)) throw new Error(`ligne ${r} hors de l'onglet`);
+                while (f.tabs[n].length < r) f.tabs[n].push([]);
+                f.tabs[n][r - 1][c - 1] = v;
+              },
             }),
+            getMaxRows: () => f.max?.[n] ?? f.tabs[n].length,
+            insertRowsAfter: (_after: number, k: number) => { if (f.max?.[n] !== undefined) f.max[n] += k; },
           } : null),
         };
       },
@@ -253,7 +260,71 @@ describe('script Google des mercuriales', () => {
   it('les trois mercuriales partent ensemble, la carte vers sa propre adresse', () => {
     const { g, sent } = fakeGoogle({ ID_SN: { name: 'SN', tabs: SN }, ID_CM: { name: 'CM', tabs: CM }, ID_NB: { name: 'NB', tabs: NB } }, '{"ok":false,"error":"db","message":"valeur trop longue"}');
     expect(() => run(buildAppsScript({ ...opts, nuba: 'ID_NB' }), g).envoyerMaintenant()).toThrow(/nuba : refusé par la base : valeur trop longue/);
-    expect(sent.map((x) => x.url.split('/').pop())).toEqual(['sync_mercuriale', 'sync_mercuriale', 'sync_carte']);
+    expect(sent.map((x) => x.url.split('/').pop())).toEqual(['sync_mercuriale', 'sync_mercuriale', 'sync_carte', 'merc_additions_pending']);
+  });
+
+  it('ajoute les nouveaux produits des bons en bas de Saveurs Nomades, sans toucher aux formules ni aux lignes existantes', () => {
+    // PRIX INGREDIENTS : des formules dans C et D (« calculé »), des lignes vides en bas ; HISTORIQUE PRIX : E et H calculés.
+    const PI = (): Cell[][] => [
+      ['Catégorie', 'Ingrédient', 'Fournisseur retenu (le moins cher, automatique)', "Prix d'achat HT retenu (€, automatique)", "Unité d'achat", "Poids d'une pièce (g)"],
+      ['FRUITS / LEGUMES', 'Patate douce', 'calculé', 'calculé', 'kg', ''],
+      ['CREMERIE', 'Crème test', 'calculé', 'calculé', 'L', ''],
+      ['', '', 'calculé', 'calculé', '', ''],
+      ['', '', 'calculé', 'calculé', '', ''],
+    ];
+    const HP = (): Cell[][] => [
+      ['Date', 'Ingrédient', 'Ancien prix HT (€)', 'Nouveau prix HT (€)', 'Variation', 'Fournisseur', 'Document source', 'Statut'],
+      [{ d: '31/07/2026', v: new Date(2026, 6, 31) }, 'Patate douce', 2, 2, 'calculé', 'Primeur', 'Facture test', 'calculé'],
+    ];
+    const additions = [
+      { id: 'a1', name: 'Burrata test', category: 'CREMERIE', unit: 'pièce', piece_g: 125, price: 1.5, supplier: 'Épicier test', date: '2026-12-14', document: 'Bon de livraison Épicier test n°EN-1 (« BURRATA 125G »), lu par l\'appli Nuba' },
+      { id: 'a2', name: 'patate DOUCE', category: '', unit: 'kg', piece_g: null, price: 1.9, supplier: 'Épicier test', date: '2026-12-14', document: 'Bon test' },
+      { id: 'a3', name: 'Sauce soja test', category: 'EPICERIE', unit: 'L', piece_g: null, price: 4, supplier: 'Épicier test', date: '2026-12-14', document: 'Bon test' },
+      { id: 'a4', name: 'Riz test', category: 'EPICERIE', unit: 'kg', piece_g: null, price: 2, supplier: 'Épicier test', date: '2026-12-14', document: 'Bon test' },
+    ];
+    const answer = (url: string) => (url.endsWith('/merc_additions_pending') ? JSON.stringify({ ok: true, additions }) : '{"ok":true,"counts":{}}');
+    const files = {
+      ID_SN: { name: 'SN', tabs: { ...structuredClone(SN), 'PRIX INGREDIENTS': PI(), 'HISTORIQUE PRIX': HP() }, max: { 'PRIX INGREDIENTS': 5, 'HISTORIQUE PRIX': 2 } },
+      ID_NB: { name: 'NB', tabs: NB },
+    };
+    const { g, sent } = fakeGoogle(files, answer);
+    // Trois places seulement : la burrata et la sauce soja entrent, le riz ne trouve pas de ligne libre.
+    expect(() => run(buildAppsScript({ ...opts, comptoir: '', nuba: 'ID_NB' }), g).envoyerMaintenant()).not.toThrow();
+    const pi = files.ID_SN.tabs['PRIX INGREDIENTS'];
+    expect(pi[1]).toEqual(['FRUITS / LEGUMES', 'Patate douce', 'calculé', 'calculé', 'kg', '']);
+    expect(pi[3]).toEqual(['CREMERIE', 'Burrata test', 'calculé', 'calculé', 'pièce', 125]);
+    expect(pi[4]).toEqual(['EPICERIE', 'Sauce soja test', 'calculé', 'calculé', 'L', '']);
+    expect(pi).toHaveLength(5);
+    const hp = files.ID_SN.tabs['HISTORIQUE PRIX'];
+    expect(hp).toHaveLength(4);
+    expect(hp[1][1]).toBe('Patate douce');
+    expect(hp[2]).toEqual([new Date(2026, 11, 14), 'Burrata test', 1.5, 1.5, undefined, 'Épicier test', "Bon de livraison Épicier test n°EN-1 (« BURRATA 125G »), lu par l'appli Nuba"]);
+    expect(hp[3].slice(0, 4)).toEqual([new Date(2026, 11, 14), 'Sauce soja test', 4, 4]);
+    expect(hp[3][4]).toBeUndefined();
+    expect(hp[3][7]).toBeUndefined();
+    const urls = sent.map((x) => x.url.split('/').pop());
+    expect(urls.indexOf('merc_additions_pending')).toBeLessThan(urls.indexOf('merc_additions_done'));
+    const done = sent.find((x) => x.url.endsWith('/merc_additions_done'))!;
+    expect(done.body.p_key).toBe('nuba_cle');
+    expect(done.body.p_done).toEqual([
+      { id: 'a1', status: 'written', row: 4, message: '' },
+      { id: 'a2', status: 'exists', row: 2, message: 'déjà dans PRIX INGREDIENTS' },
+      { id: 'a3', status: 'written', row: 5, message: '' },
+      { id: 'a4', status: 'error', message: expect.stringMatching(/PRIX INGREDIENTS est plein \(5 lignes\)/) },
+    ]);
+  });
+
+  it("n'écrit rien dans les mercuriales quand il n'y a pas de nouveau produit, ni quand la base attend la 0042", () => {
+    const files = { ID_SN: { name: 'SN', tabs: structuredClone(SN) }, ID_NB: { name: 'NB', tabs: NB } };
+    const before = JSON.stringify(files.ID_SN.tabs);
+    const { g, sent } = fakeGoogle(files, (url) => (url.endsWith('/merc_additions_pending') ? '{"ok":true,"additions":[]}' : '{"ok":true,"counts":{}}'));
+    run(buildAppsScript({ ...opts, comptoir: '', nuba: 'ID_NB' }), g).envoyerMaintenant();
+    expect(JSON.stringify(files.ID_SN.tabs)).toBe(before);
+    expect(sent.some((x) => x.url.endsWith('/merc_additions_done'))).toBe(false);
+    // Sans le Nuba (catalogue des stocks), la file n'est même pas demandée.
+    const other = fakeGoogle({ ID_SN: { name: 'SN', tabs: structuredClone(SN) } });
+    run(buildAppsScript({ ...opts, comptoir: '' }), other.g).envoyerMaintenant();
+    expect(other.sent.some((x) => x.url.includes('merc_additions'))).toBe(false);
   });
 
   it('envoie le tableau de bord tel qu\'il s\'affiche, sans lignes ni colonnes vides', () => {

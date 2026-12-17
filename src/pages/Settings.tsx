@@ -9,6 +9,7 @@ import pushSource from '../../supabase/functions/push/index.ts?raw';
 import { buildAppsScript, folderId, sheetId } from '../lib/appsScript';
 import { useAccountants, useAccountingSettings, useAllRights, useDashboard, useDeliverySettings, useDriveSource, useEmailLog, useEmailSettings, useKiosks, useMercSources, useRefresh, useSites, useTeam } from '../lib/data';
 import { EMPTY_DELIVERY, type DeliverySettings } from '../lib/delivery';
+import { additionState, type MercAddition } from '../lib/deliveries';
 import type { MercSource } from '../lib/production';
 import { AREAS, type Area } from '../lib/rights';
 import { appUrl, frError, key as publicKey, supabase, url as projectUrl } from '../lib/supabase';
@@ -515,6 +516,59 @@ function AccountantSheet({ access, onClose }: { access: AccountantAccess | 'new'
  * Ce qui bloque l'arrivée d'une feuille : le dernier envoi refusé, expliqué ; ou, après une nouvelle clé,
  * l'attente du nouveau script. Un refus plus ancien que la clé actuelle ne compte plus.
  */
+/** Les nouveaux produits lus sur les bons, ajoutés à la mercuriale Saveurs Nomades par le script Google (0042). */
+function NewProducts() {
+  const [open, setOpen] = useState(false);
+  const q = useQuery({
+    queryKey: ['merc', 'additions'],
+    queryFn: async () => {
+      const { data, error } = await supabase.rpc('merc_additions_list');
+      if (error) return null;   // base pas encore à jour, ou pas le droit : rien à montrer
+      return data as MercAddition[];
+    },
+  });
+  const list = (q.data ?? []).filter((a) => a.status !== 'cancelled');
+  const waiting = list.filter((a) => a.status === 'pending' || a.status === 'error').length;
+  const errors = list.filter((a) => a.status === 'error').length;
+  if (!q.data) return null;
+  const euro = (n: number | null) => (n === null ? '' : `${Number(n).toLocaleString('fr-FR', { style: 'currency', currency: 'EUR' })} HT`);
+  return (
+    <>
+      <div className="row wrap" data-testid="merc-additions">
+        <div className="grow">
+          <span className="t">Nouveaux produits des bons de livraison</span>
+          <span className="sub">{list.length
+            ? `${list.length} ajouté${list.length > 1 ? 's' : ''} ces 60 derniers jours${waiting ? `, dont ${waiting} pas encore dans la feuille` : ''}. Le script Google les écrit en bas de PRIX INGREDIENTS (Saveurs Nomades), avec le prix dans HISTORIQUE PRIX. Il te reste leurs allergènes à remplir.`
+            : "Une marchandise lue sur un bon et absente de la mercuriale y est ajoutée toute seule (en bas de Saveurs Nomades, avec le prix du bon)."}</span>
+          {errors > 0 && <span className="sub" style={{ color: 'var(--bad)' }}>{errors} ajout{errors > 1 ? 's' : ''} en erreur : ouvre la liste.</span>}
+        </div>
+        {list.length > 0 && <div className="end"><button type="button" className="btn sm" onClick={() => setOpen(true)}>Voir</button></div>}
+      </div>
+      {open && (
+        <Sheet title="Nouveaux produits des bons" onClose={() => setOpen(false)}>
+          <div className="list" data-testid="merc-additions-list">
+            {list.map((a) => {
+              const st = additionState(a);
+              return (
+                <div className="row wrap" key={a.id} data-addition={a.name}>
+                  <div className="grow">
+                    <span className="t">{a.name}</span>
+                    <span className="sub">{[a.category || 'catégorie à choisir', a.unit ? `par ${a.unit}` : '', euro(a.price_ht), a.piece_g ? `${a.piece_g} g la pièce` : ''].filter(Boolean).join(' · ')}</span>
+                    <span className="sub">{[a.supplier, a.bl_number ? `bon n° ${a.bl_number}` : '', a.bl_label ? `« ${a.bl_label} »` : '', `${fmtDay(a.created_at)}${a.by ? `, ${a.by}` : ''}`].filter(Boolean).join(' · ')}</span>
+                    <span className="sub"><span className={`pill ${st.tone}`}>{st.text}</span></span>
+                  </div>
+                  {a.delivery_id && <div className="end"><Link className="btn sm" to={`/livraisons?l=${a.delivery_id}`}>Bon</Link></div>}
+                </div>
+              );
+            })}
+          </div>
+          <p className="note">L'appli n'écrit que les cases Catégorie, Ingrédient, Unité d'achat et Poids d'une pièce d'une nouvelle ligne, puis une ligne de HISTORIQUE PRIX : les formules de la feuille font le reste. Elle ne change jamais une ligne existante.</p>
+        </Sheet>
+      )}
+    </>
+  );
+}
+
 /** Produits de la mercuriale Nuba et lecture automatique des bons de livraison (migration 0029). */
 function DeliveryReading() {
   const st = useQuery({
@@ -537,6 +591,7 @@ function DeliveryReading() {
           </div>
           <div className="end"><Link className="btn sm" to="/stocks">Stocks</Link></div>
         </div>
+        <NewProducts />
         <div className="row wrap" data-testid="bl-reading">
           <div className="grow">
             <span className="t">Lecture des bons de livraison</span>

@@ -1,8 +1,9 @@
 /**
- * Réception des livraisons (migrations 0029 et 0041) : la photo du bon, sa lecture, les lignes reliées aux produits
+ * Réception des livraisons (migrations 0029, 0041 et 0042) : la photo du bon, sa lecture, les lignes reliées aux produits
  * de la mercuriale Nuba, et les écarts montrés pendant la vérification. La base refait les contrôles à la
  * validation ; ici, c'est pour les voir tout de suite. Depuis la 0041, la réception se valide toute seule deux
- * minutes après la lecture, sauf si quelqu'un choisit de vérifier d'abord.
+ * minutes après la lecture, sauf si quelqu'un choisit de vérifier d'abord. Depuis la 0042, une marchandise absente
+ * de la mercuriale devient un nouveau produit, ajouté à la mercuriale Saveurs Nomades par le script Google.
  */
 
 export interface MercProduct { key: string; name: string; category: string; supplier: string; unit: string; label: string }
@@ -21,6 +22,11 @@ export interface DeliveryLine {
   skip: boolean;
   /** Laissée de côté à la réception automatique : pas trouvée dans la mercuriale (0041). */
   unmatched?: boolean;
+  /** 0042 : nouveau produit, ajouté à la mercuriale à la validation (nom, catégorie, poids d'une pièce). */
+  new_product?: boolean;
+  new_name?: string;
+  new_category?: string;
+  new_piece_g?: number | null;
   source: 'scan' | 'order' | 'manual';
   product_name?: string | null;
   product_unit?: string | null;
@@ -28,7 +34,28 @@ export interface DeliveryLine {
   merc_unit?: string | null;
 }
 
-export interface DeliveryIssue { kind: 'missing' | 'quantity' | 'extra' | 'price' | 'use_by' | 'total' | 'unmatched' | 'reading'; product: string; text: string }
+export interface DeliveryIssue { kind: 'missing' | 'quantity' | 'extra' | 'price' | 'use_by' | 'total' | 'unmatched' | 'reading' | 'new'; product: string; text: string }
+
+/** Un produit ajouté à la mercuriale d'après un bon (0042), tel que l'Administration le montre. */
+export interface MercAddition {
+  id: string; name: string; category: string; unit: string; piece_g: number | null; price_ht: number | null; supplier: string;
+  invoice_date: string | null; bl_number: string; bl_label: string; delivery_id: string | null;
+  status: 'pending' | 'written' | 'exists' | 'error' | 'cancelled'; sheet_row: number | null; message: string;
+  created_at: string; written_at: string | null; seen_at: string | null; by: string | null;
+}
+
+/** Les unités de la mercuriale (colonne « Unité d'achat ») : un nouveau produit en prend une. */
+export const MERC_UNITS = ['kg', 'L', 'pièce'] as const;
+
+/** Où en est l'ajout dans la mercuriale Saveurs Nomades, en mots simples. */
+export function additionState(a: Pick<MercAddition, 'status' | 'sheet_row' | 'seen_at' | 'message'>): { tone: 'ok' | 'warn' | 'bad' | 'info'; text: string } {
+  if (a.status === 'cancelled') return { tone: 'info', text: 'Annulé (ligne corrigée)' };
+  if (a.status === 'error') return { tone: 'bad', text: `Pas encore écrit : ${a.message || 'erreur du script'}` };
+  if (a.status === 'pending') return { tone: 'warn', text: 'En attente du script Google (10 minutes au plus)' };
+  const where = a.sheet_row ? `ligne ${a.sheet_row}` : 'dans la feuille';
+  const text = a.status === 'exists' ? `Déjà dans Saveurs Nomades (${where})` : `Écrit dans Saveurs Nomades, ${where}`;
+  return { tone: 'ok', text: a.seen_at ? text : `${text} · bientôt dans la mercuriale Nuba` };
+}
 
 export interface Delivery {
   id: string;
@@ -88,8 +115,10 @@ export function prodKey(t: string): string {
     .replace(/[^a-z0-9]+/g, ' ').trim();
 }
 
-/** Le nom à afficher pour le produit d'une ligne, et son unité. */
-export const lineName = (l: DeliveryLine) => l.product_name ?? l.merc_name ?? '';
+/** Le nom à afficher pour le produit d'une ligne (un nouveau produit : le nom proposé), et son unité. */
+export const lineName = (l: DeliveryLine) => l.product_name ?? l.merc_name ?? (l.new_product ? l.new_name ?? '' : '');
+/** Une ligne qui sera ajoutée à la mercuriale à la validation (nouveau produit, pas encore relié). */
+export const isNewLine = (l: DeliveryLine) => !!l.new_product && !l.skip && !l.product_id && !l.merc_key && !!(l.new_name ?? '').trim();
 export const lineUnit = (l: DeliveryLine) => l.product_unit || l.merc_unit || l.unit || '';
 
 /**
@@ -101,7 +130,11 @@ export function lineFlags(l: DeliveryLine, today: string, refPrice?: number | nu
   const out: { tone: 'bad' | 'warn' | 'info'; text: string }[] = [];
   const q = l.quantity ?? 0;
   if (l.skip) return [l.unmatched ? { tone: 'bad', text: 'Pas trouvé : pas entré en stock' } : { tone: 'info', text: 'Pas suivi en stock' }];
-  if (!l.product_id && !l.merc_key && q > 0) {
+  if (isNewLine(l)) {
+    if (q > 0) out.push({ tone: 'info', text: 'Nouveau : sera ajouté à la mercuriale' });
+  } else if (l.new_product && (l.product_id || l.merc_key)) {
+    out.push({ tone: 'info', text: 'Nouveau dans la mercuriale' });
+  } else if (!l.product_id && !l.merc_key && q > 0) {
     if (!auto) out.push({ tone: 'bad', text: 'Produit à choisir' });
     else return [isFee(l.label) ? { tone: 'info', text: 'Pas suivi en stock' } : { tone: 'bad', text: 'Pas trouvé : ne sera pas entré en stock' }];
   }

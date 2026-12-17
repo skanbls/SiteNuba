@@ -1222,6 +1222,8 @@ async function main() {
       'PRIX INGREDIENTS': [['Catégorie', 'Ingrédient', 'Fournisseur retenu (le moins cher, automatique)', "Prix d'achat HT retenu (€, automatique)", "Unité d'achat", "Poids d'une pièce (g)", 'Prix unitaire recette (€)', 'Unité en recette'],
         ['LEGUMES', 'Patate douce', 'Primeur', 2, 'kg', '', 0.002, 'g'], ['CREMERIE', 'Beurre', 'Metro', 6.4, 'kg', '', 0.0064, 'g'],
         ['VIANDES', 'Cuisse de poulet s/os', 'Boucherie', 7.2, 'kg', '', 0.0072, 'g'], ['EPICERIE', 'Oeufs', 'Metro', 0.272, 'pièce', '', 0.272, 'pièce']],
+      'HISTORIQUE PRIX': [['Date', 'Ingrédient', 'Ancien prix HT (€)', 'Nouveau prix HT (€)', 'Variation', 'Fournisseur', 'Document source', 'Statut'],
+        [{ d: '31/07/2026', v: new Date(2026, 6, 31) }, 'Patate douce', 2, 2, '0,0%', 'Primeur', 'Facture test', 'Prix retenu']],
     } },
     CM_feuille_test_456: { name: 'MERCURIALE COMPTOIR MEDITERRANEEN', tabs: {
       RECETTES: [['Recette', 'Catégorie', 'Portions produites par la fiche', 'État de la fiche'], ['Taboulé oriental', 'Entrée', 1, 'OK']],
@@ -1368,7 +1370,7 @@ async function main() {
       getBlob: () => ({ getBytes: () => [...Buffer.from(x.data)] }), getAs: () => ({ getBytes: () => [...Buffer.from(`PDF ${x.data}`)] }) };
   };
   const google = {
-    SpreadsheetApp: { openById: (id) => ({ getName: () => sheets[id].name, getSheetByName: (n) => {
+    SpreadsheetApp: { flush: () => {}, openById: (id) => ({ getName: () => sheets[id].name, getSheetByName: (n) => {
       const t = sheets[id].tabs[n];
       if (!t) return null;
       // Une case peut donner sa valeur et son texte affiché, comme Google Sheets.
@@ -1376,7 +1378,11 @@ async function main() {
       return {
         getDataRange: () => ({ getValues: () => t.map((r) => r.map((c) => (shown(c) ? c.v : c))), getDisplayValues: () => t.map((r) => r.map((c) => (shown(c) ? c.d : String(c)))) }),
         // Une case : sa note et sa valeur (« Saisie hebdo » reçoit les totaux de la caisse).
-        getRange: (r, c) => ({ getNote: () => notes.get(`${n}!${r},${c}`) ?? '', setNote: (v) => notes.set(`${n}!${r},${c}`, v), setValue: (v) => { t[r - 1][c - 1] = v; } }),
+        getRange: (r, c) => ({ getNote: () => notes.get(`${n}!${r},${c}`) ?? '', setNote: (v) => notes.set(`${n}!${r},${c}`, v),
+          setValue: (v) => { while (t.length < r) t.push([]); t[r - 1][c - 1] = v; } }),
+        // Comme une vraie feuille : des lignes vides en réserve sous les données (les nouveaux produits s'y ajoutent).
+        getMaxRows: () => t.length + 20,
+        insertRowsAfter: () => {},
       };
     } }) },
     PropertiesService: { getScriptProperties: () => ({ getProperty: (k) => props.get(k) ?? null, setProperty: (k, v) => props.set(k, v) }) },
@@ -1773,11 +1779,13 @@ async function main() {
   // Ce que Claude répond (imité) : trois lignes, dont le transport.
   const tomorrow = psqlLiv('select (public.service_day() + 1)::text');
   const answer = JSON.stringify({ stop_reason: 'end_turn', content: [{ type: 'text', text: JSON.stringify({
-    readable: true, supplier: 'Primeur Test', bl_number: 'BL-2026-118', bl_date: '2026-11-25', total_ht: 48.8, remarks: '',
+    readable: true, supplier: 'Primeur Test', bl_number: 'BL-2026-118', bl_date: '2026-11-25', total_ht: 57.8, remarks: '',
     lines: [
-      { label: 'CAROTTES CAT.1 SAC 10KG', product: 'Carottes test', quantity: 10, unit: 'kg', unit_price: 1.7, lot: '', use_by: '' },
-      { label: 'CREME LIQ 35% 1L', product: 'Crème liquide test', quantity: 6, unit: 'L', unit_price: 3.8, lot: 'L4521', use_by: tomorrow },
-      { label: 'Frais de livraison', product: '', quantity: 1, unit: '', unit_price: 9, lot: '', use_by: '' },
+      { label: 'CAROTTES CAT.1 SAC 10KG', product: 'Carottes test', quantity: 10, unit: 'kg', unit_price: 1.7, lot: '', use_by: '', new_name: '', category: '', piece_g: null },
+      { label: 'CREME LIQ 35% 1L', product: 'Crème liquide test', quantity: 6, unit: 'L', unit_price: 3.8, lot: 'L4521', use_by: tomorrow, new_name: '', category: '', piece_g: null },
+      { label: 'Frais de livraison', product: '', quantity: 1, unit: '', unit_price: 9, lot: '', use_by: '', new_name: '', category: '', piece_g: null },
+      // 0042 : une marchandise absente de la mercuriale devient un nouveau produit.
+      { label: 'BURRATA 125G X6', product: '', quantity: 6, unit: 'pièce', unit_price: 1.5, lot: '', use_by: '', new_name: 'Burrata test', category: 'CREMERIE', piece_g: 125 },
     ] }) }] });
   psqlLiv(`insert into net._http_response (id, status_code, content) select max(id), 200, '${answer.replace(/'/g, "''")}' from net.sent where url = 'https://api.anthropic.com/v1/messages'`);
   await theo.locator('[data-scan="done"]').waitFor({ timeout: 15_000 });
@@ -1789,6 +1797,9 @@ async function main() {
   await lines.locator('[data-line="Carottes test"]').getByText('Prix +13 %').waitFor();
   await lines.locator('[data-line="Crème liquide test"]').getByText(/^DLC /).waitFor();
   await lines.locator('[data-line="Frais de livraison"] .pill', { hasText: 'Pas suivi en stock' }).waitFor();
+  await lines.locator('[data-line="Burrata test"] .pill', { hasText: 'Nouveau : sera ajouté à la mercuriale' }).waitFor();
+  await theo.locator('[data-new-products="1"]').waitFor();
+  assert.match(asked.messages[0].content[1].text, /Catégories : .*CREMERIE/, 'les catégories accompagnent la photo');
   assert.equal(await theo.inputValue('#bl-number'), 'BL-2026-118');
   assert.equal(await theo.getByRole('button', { name: 'Valider la réception' }).count(), 0, 'rien à valider à la main');
   assert.equal(await lines.getByRole('textbox').first().getAttribute('readonly'), '', 'les quantités lues ne se touchent pas pendant le compte à rebours');
@@ -1800,15 +1811,19 @@ async function main() {
   const issues = theo.getByTestId('delivery-issues');
   await issues.locator('[data-issue="price"]').getByText('Prix en hausse de 13 % par rapport à la mercuriale').waitFor();
   await issues.locator('[data-issue="use_by"]').waitFor();
-  assert.equal(psqlLiv("select string_agg(name || '=' || quantity, ', ' order by name) from public.products where merc_key in ('carottes test', 'creme liquide test')"),
-    'Carottes test=13.00, Crème liquide test=6.00', 'le stock suit la livraison');
-  assert.equal(psqlLiv("select count(*) from public.email_outbox where kind = 'livraison' and subject = 'Livraison Primeur Test : 2 écart(s)' and body like 'Réception automatique%'"), '1', 'le gérant est prévenu');
+  await issues.locator('[data-issue="new"]').getByText('Nouveau produit ajouté à la mercuriale (CREMERIE, 1,50 € HT / pièce) : allergènes à compléter').waitFor();
+  await lines.locator('[data-line="Burrata test"] .pill', { hasText: 'Nouveau dans la mercuriale' }).waitFor();
+  assert.equal(psqlLiv("select string_agg(name || '=' || quantity, ', ' order by name) from public.products where merc_key in ('carottes test', 'creme liquide test', 'burrata test')"),
+    'Burrata test=6.00, Carottes test=13.00, Crème liquide test=6.00', 'le stock suit la livraison');
+  assert.equal(psqlLiv("select category || ' ' || unit || ' ' || piece_g || ' ' || supplier from public.merc_products where key = 'burrata test'"), 'CREMERIE pièce 125.0 Primeur Test', 'la burrata entre dans la mercuriale');
+  assert.equal(psqlLiv("select status || ' ' || bl_number from public.merc_additions where key = 'burrata test'"), 'pending BL-2026-118', 'en file pour Saveurs Nomades');
+  assert.equal(psqlLiv("select count(*) from public.email_outbox where kind = 'livraison' and subject = 'Livraison Primeur Test : 2 écart(s), 1 nouveau produit' and body like 'Réception automatique%'"), '1', 'le gérant est prévenu');
   // Après coup : les carottes étaient 12 kg (mal lues), et la température se note.
   await theo.getByRole('button', { name: 'Corriger la ligne Carottes test' }).click();
   await theo.fill('#fix-qty', '12');
   await theo.getByRole('button', { name: 'Enregistrer la correction' }).click();
   await see(theo, 'Ligne corrigée, stock mis à jour');
-  await issues.locator('[data-issue="total"]').getByText(/Total du bon 48,80/).waitFor();   // le bon ne colle plus : le gérant le voit
+  await issues.locator('[data-issue="total"]').getByText(/Total du bon 57,80/).waitFor();   // le bon ne colle plus : le gérant le voit
   await theo.fill('#rec-temp', '4');
   await theo.getByRole('button', { name: 'Enregistrer le contrôle' }).click();
   await see(theo, 'Contrôle enregistré');
@@ -1822,24 +1837,64 @@ async function main() {
   await theo.setInputFiles('#bl-photo', { name: 'bl2.png', mimeType: 'image/png', buffer: Buffer.from(pixel.split(',')[1], 'base64') });
   await theo.locator('[data-scan="pending"]').waitFor();
   const answer2 = JSON.stringify({ stop_reason: 'end_turn', content: [{ type: 'text', text: JSON.stringify({
-    readable: true, supplier: 'Primeur Test', bl_number: 'BL-2026-119', bl_date: '2026-11-26', total_ht: 3, remarks: '',
-    lines: [{ label: 'CAROTTES VRAC', product: 'Carottes test', quantity: 2, unit: 'kg', unit_price: 1.5, lot: '', use_by: '' }] }) }] });
+    readable: true, supplier: 'Primeur Test', bl_number: 'BL-2026-119', bl_date: '2026-11-26', total_ht: 11, remarks: '',
+    lines: [{ label: 'CAROTTES VRAC', product: 'Carottes test', quantity: 2, unit: 'kg', unit_price: 1.5, lot: '', use_by: '', new_name: '', category: '', piece_g: null },
+      { label: 'MOZZA DI BUFALA', product: '', quantity: 1, unit: 'kg', unit_price: 8, lot: '', use_by: '', new_name: '', category: '', piece_g: null }] }) }] });
   psqlLiv(`insert into net._http_response (id, status_code, content) select max(id), 200, '${answer2.replace(/'/g, "''")}' from net.sent where url = 'https://api.anthropic.com/v1/messages'`);
   await theo.locator('[data-auto="armed"]').waitFor({ timeout: 15_000 });
   await theo.getByRole('button', { name: "Je vérifie d'abord" }).click();
   await theo.getByLabel('Quantité reçue de Carottes test').fill('3');
   assert.equal(await theo.locator('[data-auto="armed"]').count(), 0, 'plus de compte à rebours');
+  // La lecture n'a pas reconnu la mozzarella : Théo en fait un nouveau produit.
+  await lines.locator('[data-line="MOZZA DI BUFALA"] .pill', { hasText: 'Produit à choisir' }).waitFor();
+  await theo.getByRole('button', { name: 'Modifier la ligne MOZZA DI BUFALA' }).click();
+  await theo.check('#line-new');
+  await theo.fill('#line-new-name', 'Mozzarella test');
+  await theo.selectOption('#line-new-category', 'CREMERIE');
+  await noOverflow(theo, 'nouveau produit');
+  await shot(theo, '13zl-nouveau-produit');
+  await theo.getByRole('button', { name: 'OK', exact: true }).click();
+  await lines.locator('[data-line="Mozzarella test"] .pill', { hasText: 'Nouveau : sera ajouté à la mercuriale' }).waitFor();
   await theo.getByRole('button', { name: 'Valider la réception' }).click();
   await see(theo, 'Livraison réceptionnée, stock mis à jour');
   await theo.locator('[data-done]').getByText(/Réceptionnée\s+par Théo/).waitFor();
   assert.equal(psqlLiv("select quantity || ' ' || (select bool_or(auto) from public.deliveries where bl_number = 'BL-2026-119') from public.products where merc_key = 'carottes test'"),
     '18.00 false', 'vérifiée à la main : 15 + 3');
+  assert.equal(psqlLiv("select p.quantity || ' ' || m.category || ' ' || a.status from public.products p join public.merc_products m on m.key = p.merc_key join public.merc_additions a on a.key = m.key where m.key = 'mozzarella test'"),
+    '1.00 CREMERIE pending', 'la mozzarella entre en stock et dans la mercuriale');
   psqlLiv("delete from vault.decrypted_secrets where name = 'anthropic_api_key'");
   // Le gérant retrouve les livraisons et leurs écarts.
   await boss.goto(APP + '#/livraisons');
   await boss.locator('[data-delivery="Primeur Test"]').first().getByText(/BL BL-2026-119/).waitFor();
   await boss.locator('[data-delivery="Primeur Test"]').filter({ hasText: 'BL-2026-118' }).getByText('3 écarts').waitFor();
+  await boss.locator('[data-delivery="Primeur Test"]').filter({ hasText: 'BL-2026-118' }).getByText(/1 nouveau produit/).waitFor();
+  // Dans Administration, la liste des nouveaux produits, en attente du script Google.
+  await boss.goto(APP + '#/reglages');
+  await boss.getByTestId('merc-additions').getByText(/2 ajoutés ces 60 derniers jours, dont 2 pas encore dans la feuille/).waitFor();
+  await boss.getByTestId('merc-additions').getByRole('button', { name: 'Voir' }).click();
+  await boss.getByTestId('merc-additions-list').locator('[data-addition="Burrata test"]').getByText('En attente du script Google (10 minutes au plus)').waitFor();
+  await boss.getByTestId('merc-additions-list').locator('[data-addition="Burrata test"]').getByText(/CREMERIE · par pièce · 1,50.€ HT · 125 g la pièce/).waitFor();
+  await noOverflow(boss, 'nouveaux produits');
+  await shot(boss, '13zl-nouveaux-produits');
+  await boss.keyboard.press('Escape');
+  // Le script Google passe : les deux produits s'ajoutent en bas de Saveurs Nomades, prix dans HISTORIQUE PRIX.
+  gs.envoyerSiChangement();
+  const snTabs = sheets.SN_feuille_test_123.tabs;
+  assert.deepEqual(snTabs['PRIX INGREDIENTS'].slice(5).map((r) => [r[0], r[1], r[2], r[4], r[5]]),
+    [['CREMERIE', 'Burrata test', undefined, 'pièce', 125], ['CREMERIE', 'Mozzarella test', undefined, 'kg', undefined]], 'ajoutés en bas de PRIX INGREDIENTS, formules intactes');
+  assert.equal(snTabs['PRIX INGREDIENTS'][1][1], 'Patate douce', 'les lignes existantes ne bougent pas');
+  assert.deepEqual(snTabs['HISTORIQUE PRIX'].slice(2).map((r) => [r[1], r[2], r[3], r[4], r[5], r[6]]), [
+    ['Burrata test', 1.5, 1.5, undefined, 'Primeur Test', 'Bon de livraison Primeur Test n°BL-2026-118 (« BURRATA 125G X6 »), lu par l\'appli Nuba'],
+    ['Mozzarella test', 8, 8, undefined, 'Primeur Test', 'Bon de livraison Primeur Test n°BL-2026-119 (« MOZZA DI BUFALA »), lu par l\'appli Nuba']], 'prix dans HISTORIQUE PRIX');
+  assert.ok(snTabs['HISTORIQUE PRIX'][2][0] instanceof Date, 'une vraie date');
+  assert.equal(psqlLiv("select string_agg(key || ' ' || status || ' ' || sheet_row, ', ' order by key) from public.merc_additions"), 'burrata test written 6, mozzarella test written 7', 'le script a écrit');
+  assert.equal(psqlLiv("select count(*) from public.merc_products where key in ('burrata test', 'mozzarella test')"), '2', 'gardés en attendant la copie dans la mercuriale Nuba');
+  await boss.reload();
+  await boss.getByTestId('merc-additions').getByRole('button', { name: 'Voir' }).click();
+  await boss.getByTestId('merc-additions-list').locator('[data-addition="Burrata test"]').getByText('Écrit dans Saveurs Nomades, ligne 6 · bientôt dans la mercuriale Nuba').waitFor();
+  await boss.keyboard.press('Escape');
   step("stocks reliés à la mercuriale Nuba : inventaire depuis la mercuriale ; le bon de livraison photographié est lu et réceptionné tout seul, corrigé après coup, et le stock suit");
+  step('un nouveau produit lu sur un bon entre en stock et dans la mercuriale : le script Google l\'ajoute en bas de Saveurs Nomades, avec son prix');
 
   // 13 decies quinquies. Sorties automatiques : les commandes Mijote et le menu d'une prestation sortent leurs ingrédients du stock.
   await boss.goto(APP + '#/stocks');
