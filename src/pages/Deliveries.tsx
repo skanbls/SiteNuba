@@ -5,7 +5,7 @@ import { Icon } from '../components/Icon';
 import { ProductPicker, type Picked } from '../components/ProductPicker';
 import { Field, Layout, Loading, Section, Sheet, Spinner, useToast } from '../components/ui';
 import { useDeliveries, useMercProducts, useOrders, useProducts, useSuppliers } from '../lib/data';
-import { autoState, fmtLeft, fmtQty, isNewLine, lineFlags, lineName, linesTotal, lineUnit, MERC_UNITS, plural, resolveUnit, scanErrorText, shownUnit, unitAsk, unitPending, type Delivery, type DeliveryLine, type MercProduct } from '../lib/deliveries';
+import { autoState, fmtLeft, fmtQty, isNewLine, lineFlags, lineName, linesTotal, lineUnit, MERC_UNITS, plural, prodKey, resolveUnit, scanErrorText, shownUnit, unitAsk, unitPending, type Delivery, type DeliveryLine, type MercProduct } from '../lib/deliveries';
 import type { Product } from '../lib/types';
 import { resizePhoto } from '../lib/process';
 import { frError, supabase } from '../lib/supabase';
@@ -301,6 +301,7 @@ function DeliveryView({ id, onBack }: { id: string; onBack: () => void }) {
     lot: l.lot, use_by: l.use_by, ordered: l.ordered, skip: l.skip, source: l.source,
     new_product: !!l.new_product, new_name: l.new_name ?? '', new_category: l.new_category ?? '', new_piece_g: l.new_piece_g ?? null,
     packs: l.packs ?? null, pack_name: l.pack_name ?? '', pack_size: l.pack_size ?? null, unit_ok: !!l.unit_ok,
+    line_total: l.line_total ?? null,
   }));
   const metaPayload = () => ({ bl_number: meta.bl_number, bl_date: meta.bl_date, bl_total_ht: meta.bl_total_ht });
 
@@ -387,7 +388,7 @@ function DeliveryView({ id, onBack }: { id: string; onBack: () => void }) {
 
   function pick(p: Picked) {
     setDirty(true);
-    const patch = { product_id: p.product_id, merc_key: p.product_id ? null : p.merc_key, product_name: p.product_id ? p.name : null, merc_name: p.product_id ? null : p.name, product_unit: p.unit, merc_unit: p.unit, new_product: false };
+    const patch = { product_id: p.product_id, merc_key: p.product_id ? null : p.merc_key, product_name: p.product_id ? p.name : null, merc_name: p.product_id ? null : p.name, product_unit: p.unit, merc_unit: p.unit, new_product: false, ref_price: null, ref_from: null, product_unit_size: null, product_unit_name: null };
     if (editing === 'new') setLines((a) => [...a, { label: '', quantity: null, unit: p.unit, unit_price: null, lot: '', use_by: null, ordered: null, skip: false, source: 'manual', ...patch }]);
     else if (typeof editing === 'number') edit(editing, { ...patch, skip: false });
     setEditing(null);
@@ -465,14 +466,16 @@ function DeliveryView({ id, onBack }: { id: string; onBack: () => void }) {
           {lines.map((l, i) => {
             const name = lineName(l);
             const p = l.product_id ? prodMap.get(l.product_id) : undefined;
-            const flags = lineFlags(l, today, p?.unit_price || null, !!d.order_id, !!auto);
+            // 0044 : le prix comparé est le dernier payé (sinon la mercuriale), donné par la base pour chaque ligne.
+            const ref = l.ref_price ?? (p?.last_price || p?.unit_price || null);
+            const flags = lineFlags(l, today, ref, !!d.order_id, !!auto);
             return (
               <div className="row wrap" key={i} data-line={name || l.label}>
                 <div className="grow">
                   <span className="t">{name || (editable || !l.label ? <span style={{ color: editable ? 'var(--bad)' : undefined }}>{editable ? 'Produit à choisir' : 'Ligne du bon'}</span> : l.label)}</span>
                   <span className="sub">{[l.label && name && l.label.toLowerCase() !== name.toLowerCase() ? `Sur le bon : ${l.label}` : !name && editable ? l.label : '',
                     isNewLine(l) && l.new_category ? l.new_category : '',
-                    l.unit_price !== null ? `${euro(l.unit_price)} HT` : '', l.lot ? `lot ${l.lot}` : '', l.merc_key && !l.product_id ? 'sera suivi en stock' : ''].filter(Boolean).join(' · ')}</span>
+                    l.unit_price !== null ? `${euro(l.unit_price)} HT${ref && flags.some((f) => f.text.startsWith('Prix')) ? ` (${l.ref_from === 'bon' ? 'dernier bon' : l.ref_from === 'fiche' ? 'fiche' : 'mercuriale'} : ${euro(ref)})` : ''}` : '', l.lot ? `lot ${l.lot}` : '', l.merc_key && !l.product_id ? 'sera suivi en stock' : ''].filter(Boolean).join(' · ')}</span>
                   {flags.length > 0 && <span className="sub" style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 4 }}>{flags.map((f) => <span key={f.text} className={`pill ${f.tone}`}>{f.text}</span>)}</span>}
                   {unitPending(l) && <span className="sub" data-unit-issue>{l.unit_issue}</span>}
                 </div>
@@ -486,7 +489,7 @@ function DeliveryView({ id, onBack }: { id: string; onBack: () => void }) {
                   ) : (
                     <>
                       <input className="in qty num" inputMode="decimal" aria-label={`Quantité reçue de ${name || l.label}`} value={l.quantity === null ? '' : str(l.quantity)} readOnly={!editable}
-                        onChange={(e) => edit(i, { quantity: num(e.target.value) })} placeholder={l.ordered !== null ? fmtQty(l.ordered) : '0'} />
+                        onChange={(e) => edit(i, { quantity: num(e.target.value), line_total: null })} placeholder={l.ordered !== null ? fmtQty(l.ordered) : '0'} />
                       <span className="sub" style={{ minWidth: 34 }}>{shownUnit(l)}</span>
                     </>
                   )}
@@ -702,7 +705,7 @@ function LineSheet({ line, products, merc, onChange, onPick, onRemove, onClose }
         )}
         <div className="two">
           <Field label={`Prix unitaire HT${shownUnit(line) ? ` (par ${shownUnit(line)})` : ''}`}>
-            <input className="in num" id="line-price" inputMode="decimal" value={str(line.unit_price)} onChange={(e) => onChange({ unit_price: num(e.target.value) })} />
+            <input className="in num" id="line-price" inputMode="decimal" value={str(line.unit_price)} onChange={(e) => onChange({ unit_price: num(e.target.value), line_total: null })} />
           </Field>
           <Field label="Lot"><input className="in" id="line-lot" value={line.lot} onChange={(e) => onChange({ lot: e.target.value })} maxLength={60} /></Field>
         </div>
@@ -727,10 +730,18 @@ function UnitCheck({ line, onApply }: { line: DeliveryLine; onApply: (patch: Par
   const [target, setTarget] = useState<string>(isNew ? (MERC_UNITS.includes(line.unit as never) ? line.unit : 'pièce') : lineUnit(line));
   const [count, setCount] = useState(str(ask.count));
   const [size, setSize] = useState(str(ask.size));
-  const [qty, setQty] = useState('');
+  // 0044 : une ligne déjà dans l'unité du stock (chiffres à vérifier) part de la quantité lue ; le total HT de la ligne
+  // (celui du bon) donne le prix, quelle que soit la quantité indiquée.
+  const sameUnit = prodKey(line.unit || '') === prodKey(target || '');
+  const [qty, setQty] = useState(sameUnit && line.quantity !== null ? str(line.quantity) : '');
+  const firstTotal = line.line_total != null && line.line_total > 0 ? line.line_total : line.unit_price !== null && line.quantity ? Math.round(line.unit_price * line.quantity * 100) / 100 : null;
+  const [lineTotal, setLineTotal] = useState(str(firstTotal));
   const [err, setErr] = useState('');
   const n = num(count);
   const s = num(size);
+  const lt = lineTotal.trim() === '' ? null : num(lineTotal);
+  const qv = num(qty);
+  const priceNow = ask.mode === 'qty' && lt !== null && !Number.isNaN(lt) && qv !== null && !Number.isNaN(qv) && qv > 0 ? lt / qv : null;
   const many = plural(target || 'unité', 2);
   const total = ask.mode === 'pack' && n !== null && s !== null && n > 0 && s > 0 ? Math.round(n * s * 1000) / 1000 : null;
 
@@ -742,7 +753,8 @@ function UnitCheck({ line, onApply }: { line: DeliveryLine; onApply: (patch: Par
     }
     const q = num(qty);
     if (q === null || Number.isNaN(q) || q < 0) return setErr(`Indique la quantité reçue en ${many}.`);
-    onApply(resolveUnit(line, q, target));
+    if (lt !== null && (Number.isNaN(lt) || lt < 0)) return setErr('Vérifie le total HT de la ligne.');
+    onApply(resolveUnit(line, q, target, undefined, lt));
   }
 
   return (
@@ -765,10 +777,16 @@ function UnitCheck({ line, onApply }: { line: DeliveryLine; onApply: (patch: Par
           </Field>
         </div>
       ) : (
-        <Field label={`Quantité reçue (${many})`}>
-          <input className="in num" id="line-unit-qty" inputMode="decimal" value={qty} onChange={(e) => { setErr(''); setQty(e.target.value); }} />
-        </Field>
+        <div className="two">
+          <Field label={`Quantité reçue (${many})`}>
+            <input className="in num" id="line-unit-qty" inputMode="decimal" value={qty} onChange={(e) => { setErr(''); setQty(e.target.value); }} />
+          </Field>
+          <Field label="Total HT de la ligne" hint="Le montant écrit sur le bon pour ce produit.">
+            <input className="in num" id="line-unit-total" inputMode="decimal" value={lineTotal} onChange={(e) => { setErr(''); setLineTotal(e.target.value); }} />
+          </Field>
+        </div>
       )}
+      {priceNow !== null && <p className="note" data-unit-price>Soit {priceNow.toLocaleString('fr-FR', { style: 'currency', currency: 'EUR', minimumFractionDigits: 2, maximumFractionDigits: priceNow < 1 ? 3 : 2 })} HT par {target || 'unité'}.</p>}
       {total !== null && <p className="note" data-unit-total>Soit {fmtQty(total)} {plural(target, total)} en stock. Le contenu d'un {ask.word} est retenu pour ce produit.</p>}
       {err && <p className="err" role="alert">{err}</p>}
       <button type="button" className="btn pri block" id="line-unit-ok" onClick={apply}>C'est bon</button>

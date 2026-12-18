@@ -267,6 +267,12 @@ fieldset.split .btn { justify-self: start; }
 .step button:disabled { opacity: 0.45; cursor: default; }
 .step .qty { min-width: 46px; font-weight: 600; font-variant-numeric: tabular-nums; border-left: 1px solid var(--line); border-right: 1px solid var(--line); }
 .in.qty { width: 84px; text-align: right; }
+/* Valeur du stock qu'on touche pour la détailler, unité comptée à l'inventaire (0044). */
+button.stat { font: inherit; color: inherit; text-align: left; background: none; border: 0; border-radius: 0; cursor: pointer; }
+button.stat:hover { background: var(--sunken); }
+button.stat .k { text-decoration: underline; text-underline-offset: 2px; }
+.in.unit { width: auto; max-width: 190px; flex: none; }
+.count { display: inline-flex; gap: 6px; align-items: center; flex-wrap: wrap; justify-content: flex-end; }
 
 /* Page publique de réservation */
 .card.wide { max-width: 520px; }

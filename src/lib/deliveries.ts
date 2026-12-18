@@ -6,6 +6,8 @@
  * de la mercuriale devient un nouveau produit, ajouté à la mercuriale Saveurs Nomades par le script Google. Depuis la
  * 0043, la base convertit chaque ligne lue dans l'unité du stock (colis, g, kg et pièces) ; une ligne dont l'unité ne
  * colle pas (`unit_issue`) attend qu'une personne indique la quantité, et le contenu des colis est retenu par produit.
+ * Depuis la 0044, la base compare aussi quantité × prix au total de la ligne, le prix au dernier prix payé et la
+ * quantité à ce qui a déjà été reçu ; le prix de référence (`ref_price`) est le dernier payé, sinon la mercuriale.
  */
 
 export interface MercProduct { key: string; name: string; category: string; supplier: string; unit: string; label: string }
@@ -40,6 +42,14 @@ export interface DeliveryLine {
   /** 0043 : le contenu d'un colis retenu pour ce produit. */
   product_pack?: number | null;
   product_pack_name?: string | null;
+  /** 0044 : le total HT de la ligne écrit sur le bon (sert à vérifier quantité × prix). */
+  line_total?: number | null;
+  /** 0044 : le prix de référence du produit (dernier bon, sinon mercuriale ou fiche), dans l'unité du stock. */
+  ref_price?: number | null;
+  ref_from?: 'bon' | 'mercuriale' | 'fiche' | null;
+  /** 0044 : le contenant du produit (« bouteille » de 0,7 L). */
+  product_unit_size?: number | null;
+  product_unit_name?: string | null;
   source: 'scan' | 'order' | 'manual';
   product_name?: string | null;
   product_unit?: string | null;
@@ -164,10 +174,12 @@ export function unitAsk(l: DeliveryLine): { mode: 'pack' | 'qty'; word: string; 
  * La ligne vérifiée : la quantité dans l'unité du stock (`unit`), avec les colis s'il y en a. Le total de la ligne ne
  * change pas : le prix unitaire suit la nouvelle quantité (9 € le colis de 6 → 1,50 € la pièce).
  */
-export function resolveUnit(l: DeliveryLine, quantity: number, unit: string, pack?: { count: number; size: number; name: string }): Partial<DeliveryLine> {
+export function resolveUnit(l: DeliveryLine, quantity: number, unit: string, pack?: { count: number; size: number; name: string }, lineTotal?: number | null): Partial<DeliveryLine> {
   const q = Math.round(quantity * 1000) / 1000;
-  const total = l.unit_price !== null && l.quantity ? l.unit_price * l.quantity : null;
+  // Le total donné par la personne, sinon celui écrit sur le bon (0044) : il ne dépend pas de l'unité lue.
+  const total = lineTotal != null ? lineTotal : l.line_total != null && l.line_total > 0 ? l.line_total : l.unit_price !== null && l.quantity ? l.unit_price * l.quantity : null;
   const patch: Partial<DeliveryLine> = { quantity: q, unit, unit_ok: true, unit_issue: '', unit_price: total !== null && q > 0 ? Math.round((total / q) * 10000) / 10000 : l.unit_price };
+  if (lineTotal != null) patch.line_total = Math.round(lineTotal * 100) / 100;
   if (pack) Object.assign(patch, { packs: pack.count, pack_size: pack.size, pack_name: pack.name });
   return patch;
 }
@@ -194,7 +206,9 @@ export function lineFlags(l: DeliveryLine, today: string, refPrice?: number | nu
   if (l.ordered !== null && q === 0) out.push({ tone: 'bad', text: `Commandé ${fmtQty(l.ordered)}, pas livré` });
   else if (l.ordered !== null && Math.abs(q - l.ordered) > Math.max(0.01, l.ordered * 0.02)) out.push({ tone: 'warn', text: `Commandé ${fmtQty(l.ordered)}` });
   else if (withOrder && l.ordered === null && l.source !== 'order' && q > 0) out.push({ tone: 'info', text: 'Pas dans la commande' });
-  if (refPrice && l.unit_price !== null && q > 0 && Math.abs(l.unit_price - refPrice) / refPrice > 0.05) {
+  // Le prix de référence est dans l'unité du stock : une ligne dans une autre unité ne se compare pas (0044).
+  const sameUnit = !l.unit || !lineUnit(l) || prodKey(l.unit) === prodKey(lineUnit(l));
+  if (refPrice && sameUnit && l.unit_price !== null && q > 0 && Math.abs(l.unit_price - refPrice) / refPrice > 0.05) {
     const pct = Math.round((Math.abs(l.unit_price - refPrice) / refPrice) * 100);
     out.push({ tone: 'warn', text: l.unit_price > refPrice ? `Prix +${pct} %` : `Prix −${pct} %` });
   }

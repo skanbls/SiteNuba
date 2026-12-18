@@ -116,6 +116,12 @@ describe('réception des livraisons', () => {
     expect(unitAsk(farine).mode).toBe('qty');
     expect(resolveUnit(farine, 2.5, 'kg')).toMatchObject({ quantity: 2.5, unit: 'kg', unit_price: 2.4, unit_ok: true });   // 2 × 3 € = 6 € pour 2,5 kg
     expect(resolveUnit({ ...farine, unit_price: null }, 2.5, 'kg').unit_price).toBeNull();
+    // 0044 : le total écrit sur le bon fait foi pour le prix (500 g lus « 500 » à 0,79 € : 0,40 € la ligne).
+    const frites = line({ product_unit: 'kg', quantity: 500, unit: 'g', unit_price: 0.79, line_total: 0.4, unit_issue: 'Quantité × prix…' });
+    expect(resolveUnit(frites, 0.5, 'kg')).toMatchObject({ quantity: 0.5, unit: 'kg', unit_price: 0.8 });
+    // Le prix de référence ne se compare qu'à une ligne dans l'unité du stock.
+    expect(lineFlags(line({ product_unit: 'kg', unit: 'kg', unit_price: 1.25 }), '2026-11-25', 0.79, false).map((f) => f.text)).toEqual(['Prix +58 %']);
+    expect(lineFlags(line({ product_unit: 'kg', unit: 'carton', unit_price: 12.5, unit_ok: true }), '2026-11-25', 0.79, false)).toEqual([]);
     expect(unitPending({ ...colis, skip: true })).toBe(false);
     expect(unitPending({ ...colis, unit_issue: '' })).toBe(false);
   });

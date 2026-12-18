@@ -276,6 +276,13 @@ export interface Product {
   /** Migration 0043 : le contenu d'un colis (« 1 paquet = 4 pièces »), dans l'unité du stock, et son nom. */
   pack_size?: number | null;
   pack_name?: string;
+  /** Migration 0044 : le dernier prix payé (bon de livraison validé), et son jour. Sert à la valeur du stock. */
+  last_price?: number | null;
+  last_price_at?: string | null;
+  /** Migration 0044 : le contenant d'un produit compté en kg ou en L (« bouteille » de 0,7 L), deviné ou réglé. */
+  unit_size?: number | null;
+  unit_name?: string;
+  unit_size_guess?: boolean;
 }
 
 export interface OrderLine {

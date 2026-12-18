@@ -1848,6 +1848,9 @@ async function main() {
   await theo.getByRole('button', { name: "Je vérifie d'abord" }).click();
   await theo.getByLabel('Quantité reçue de Carottes test').fill('3');
   assert.equal(await theo.locator('[data-auto="armed"]').count(), 0, 'plus de compte à rebours');
+  // 0044 : le prix est comparé au dernier prix payé (le premier bon est plus récent que la mercuriale).
+  await lines.locator('[data-line="Carottes test"]').getByText('Prix −12 %').waitFor();
+  await lines.locator('[data-line="Carottes test"]').getByText(/dernier bon : 1,70/).waitFor();
   // La lecture n'a pas reconnu la mozzarella : Théo en fait un nouveau produit.
   await lines.locator('[data-line="MOZZA DI BUFALA"] .pill', { hasText: 'Produit à choisir' }).waitFor();
   await theo.getByRole('button', { name: 'Modifier la ligne MOZZA DI BUFALA' }).click();
@@ -1865,6 +1868,9 @@ async function main() {
     '18.00 false', 'vérifiée à la main : 15 + 3');
   assert.equal(psqlLiv("select p.quantity || ' ' || m.category || ' ' || a.status from public.products p join public.merc_products m on m.key = p.merc_key join public.merc_additions a on a.key = m.key where m.key = 'mozzarella test'"),
     '1.00 CREMERIE pending', 'la mozzarella entre en stock et dans la mercuriale');
+  await theo.getByTestId('delivery-issues').locator('[data-issue="price"]').getByText('Prix en baisse de 12 % par rapport au dernier bon (1,70').waitFor();
+  assert.equal(psqlLiv("select count(*) from public.delivery_aliases a join public.products p on p.id = a.product_id where a.label_key = 'mozza di bufala' and p.name = 'Mozzarella test'"), '1', 'la ligne du bon est retenue pour ce fournisseur');
+  assert.equal(psqlLiv("select last_price || ' ' || last_price_at from public.products where merc_key = 'carottes test'"), '1.5000 2026-11-26', 'le dernier prix payé');
   // 0043 : un troisième bon, en colis. La crème arrive en cartons (6 L, appris au premier bon) ; la burrata en colis, sans leur contenu.
   await theo.getByRole('button', { name: 'Toutes les livraisons' }).click();
   await theo.setInputFiles('#bl-photo', { name: 'bl3.png', mimeType: 'image/png', buffer: Buffer.from(pixel.split(',')[1], 'base64') });
@@ -1914,6 +1920,48 @@ async function main() {
   await see(boss, 'Produit enregistré');
   await boss.locator('[data-product="Burrata test"]').getByText(/colis de 8 pièces/).waitFor();
   assert.equal(psqlLiv("select pack_size || ' ' || pack_name from public.products where merc_key = 'burrata test'"), '8.000 colis', 'corrigé par le gérant');
+  // 0044 : la crème arrive en briques de 50 cl ; le gérant le dit dans la fiche du produit.
+  await boss.getByRole('button', { name: 'Modifier Crème liquide test' }).click();
+  await boss.fill('#prod-size-name', 'brique');
+  await boss.fill('#prod-size', '50 cl');
+  await boss.getByRole('button', { name: 'Enregistrer', exact: true }).click();
+  await see(boss, 'Produit enregistré');
+  await boss.locator('[data-product="Crème liquide test"]').getByText(/brique de 50 cl/).waitFor();
+  assert.equal(psqlLiv("select unit_size || ' ' || unit_name || ' ' || unit_size_guess from public.products where merc_key = 'creme liquide test'"), '0.500 brique false', 'le contenant est retenu');
+  // À l'inventaire, Théo compte la crème en briques et les carottes en grammes ; l'appli ramène tout à l'unité du stock.
+  await theo.goto(APP + '#/stocks');
+  await theo.getByRole('button', { name: "Faire l'inventaire" }).click();
+  assert.equal(await theo.getByLabel('Unité comptée de Crème liquide test').inputValue(), 'size', 'la crème se compte en briques');
+  await theo.getByLabel('Quantité comptée de Crème liquide test').fill('30');
+  await theo.locator('[data-count-hint="Crème liquide test"]').getByText('Soit 15 L en stock').waitFor();
+  await theo.getByLabel('Quantité comptée de Carottes test').fill('5000');   // des grammes, mais la case est restée en kg
+  await theo.getByRole('button', { name: /Enregistrer l'inventaire/ }).click();
+  await theo.getByTestId('count-doubts').locator('[data-doubt="Carottes test"]').getByText(/n'aurais-tu pas compté en grammes/).waitFor();
+  await noOverflow(theo, 'inventaire à vérifier');
+  await shot(theo, '13zl-inventaire-a-verifier');
+  await theo.getByRole('dialog').getByRole('button', { name: 'Corriger', exact: true }).click();
+  await theo.getByLabel('Unité comptée de Carottes test').selectOption('g');
+  await theo.locator('[data-count-hint="Carottes test"]').getByText('Soit 5 kg en stock').waitFor();
+  await theo.getByRole('button', { name: "Enregistrer l'inventaire (2)" }).click();
+  await see(theo, 'Inventaire enregistré : 2 quantités mises à jour');
+  assert.equal(psqlLiv("select string_agg(name || '=' || quantity, ', ' order by name) from public.products where merc_key in ('carottes test', 'creme liquide test')"),
+    'Carottes test=5.00, Crème liquide test=15.00', "les comptes sont ramenés à l'unité du stock");
+  await theo.goto(APP + '#/');
+  // Une erreur d'unité d'avant (des ml entrés comme des L) : le gérant la retrouve dans la valeur du stock et la corrige.
+  psqlLiv("update public.products set quantity = 15000 where merc_key = 'creme liquide test'");
+  await boss.reload();
+  await boss.click('#stock-value');
+  const valueFlagged = boss.getByTestId('value-flagged');
+  await valueFlagged.locator('[data-value="Crème liquide test"] [data-flag="grams"]').getByText('Ressemble à des cl ou des ml comptés en L').waitFor();
+  await valueFlagged.locator('[data-value="Crème liquide test"]').getByText(/15\s000 L × 3,80\s€ \(dernier bon, le 27\/11\)/).waitFor();
+  await noOverflow(boss, 'valeur du stock');
+  await shot(boss, '13zl-valeur-du-stock');
+  await valueFlagged.locator('[data-suggest="Crème liquide test"]').click();
+  await see(boss, 'Crème liquide test : 15 L en stock');
+  assert.equal(psqlLiv("select p.quantity || ' ' || m.note from public.products p join public.stock_moves m on m.product_id = p.id where p.merc_key = 'creme liquide test' order by m.done_at desc, m.id desc limit 1"),
+    '15.00 Valeur du stock : ressemble à des cl ou des ml comptés en L', 'corrigée, avec la raison');
+  await valueFlagged.locator('[data-value="Crème liquide test"]').waitFor({ state: 'detached' });
+  await boss.keyboard.press('Escape');
   // Dans Administration, la liste des nouveaux produits, en attente du script Google.
   await boss.goto(APP + '#/reglages');
   await boss.getByTestId('merc-additions').getByText(/2 ajoutés ces 60 derniers jours, dont 2 pas encore dans la feuille/).waitFor();
@@ -1942,6 +1990,7 @@ async function main() {
   step("stocks reliés à la mercuriale Nuba : inventaire depuis la mercuriale ; le bon de livraison photographié est lu et réceptionné tout seul, corrigé après coup, et le stock suit");
   step('un nouveau produit lu sur un bon entre en stock et dans la mercuriale : le script Google l\'ajoute en bas de Saveurs Nomades, avec son prix');
   step("un bon en colis : le carton appris au premier bon convertit le suivant ; des colis sans contenu attendent qu'on les vérifie, et le contenu est retenu");
+  step("stock juste : prix comparé au dernier bon, ligne retenue par fournisseur, inventaire en briques et en grammes avec un compte douteux montré avant, valeur du stock corrigée par le gérant");
 
   // 13 decies quinquies. Sorties automatiques : les commandes Mijote et le menu d'une prestation sortent leurs ingrédients du stock.
   await boss.goto(APP + '#/stocks');
