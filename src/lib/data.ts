@@ -9,6 +9,7 @@ import { supabase } from './supabase';
 import type { MercProcess } from './process';
 import type { EventNeed, MenuLineIn, Outlook, StockLink, StockMove } from './stockOut';
 import type { StockCheck } from './stockValue';
+import type { HourBank, TeamBank } from './hourBank';
 import type { BookingClosure, BookingSettings, AccountantAccess, Checklist, ColdUnit, Contact, Customer, Deadline, EmailLogEntry, EmailSettings, Issue, Kiosk, NubaEvent, Procedure, ProcedureRead, Recipe, LeaveRequest, OilLog, StaffDocument, OpeningHour, Order, Product, Profile, Reservation, Shift, ShiftChange, ShiftSwap, Site, SiteWeekly, Supplier, TempReading, TimeEntry, TodayTasks, TraceItem } from './types';
 
 const ENTRY = '*, time_breaks(*), profiles(first_name, last_name), sites(name)';
@@ -260,6 +261,35 @@ export function useStockCheck(enabled: boolean) {
       const { data, error } = await supabase.rpc('stock_check');
       if (error) throw error;
       return data as StockCheck;
+    },
+  });
+}
+
+/**
+ * Compteur d'heures (migration 0045). Sous la clé « entries » : un pointage, une correction ou un départ
+ * pointé le rafraîchissent avec les pointages.
+ */
+export function useHourBank(profileId: string | null, enabled = true) {
+  return useQuery({
+    queryKey: ['entries', 'heures', profileId ?? 'moi'],
+    enabled,
+    staleTime: 60_000,
+    queryFn: async () => {
+      const { data, error } = await supabase.rpc('hours_bank', { p_profile: profileId });
+      if (error) throw error;
+      return data as HourBank;
+    },
+  });
+}
+export function useHourBankTeam(enabled: boolean) {
+  return useQuery({
+    queryKey: ['entries', 'heures-equipe'],
+    enabled,
+    staleTime: 60_000,
+    queryFn: async () => {
+      const { data, error } = await supabase.rpc('hours_bank_team');
+      if (error) throw error;
+      return data as TeamBank;
     },
   });
 }

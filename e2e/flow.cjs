@@ -2528,13 +2528,24 @@ async function main() {
     methods: [{ id: '1', name: 'Espèces', guess: 'cash' }, { id: '2', name: 'CB', guess: 'card' }, { id: '3', name: 'Swile', guess: 'meal_card' }, { id: '4', name: 'Ticket resto', guess: 'meal_paper' }],
     terminals: ['SN-E2E'],
   })}$j$::jsonb)`);
+  // 0045 : un jour avec des ventes a sa fermeture, même avant que l'équipe l'ouvre ; l'historique dit « Espèces à compter ».
+  assert.equal(psql(`select status || ' ' || z_total || ' ' || coalesce(cash_counted::text, 'vide') from public.cash_closings where day = '${cashDay}'`), 'draft 1480.50 vide',
+    'la fermeture du jour est prête');
+  await boss.goto(APP + '#/caisse');
+  await boss.getByRole('button', { name: 'Historique' }).click();
+  await boss.locator(`[data-closing="${cashDay}"]`).getByText('Espèces à compter').waitFor();
+  await boss.goto(APP + '#/reglages');
   const autoBox = theo.locator('[data-testid="caisse-auto"]');
   await autoBox.locator('[data-auto="ca"]').getByText(/1\s480,50\s€/).waitFor();
   await autoBox.locator('[data-auto="tickets"]').getByText('52 additions · 61 couverts').waitFor();
   await autoBox.locator('[data-kind="meal_paper"]').getByText(/90,00\s€/).waitFor();
   await autoBox.locator('[data-auto="yavin"]').getByText(/1\s070,00\s€/).waitFor();
-  assert.equal(await theo.inputValue('#float-start'), '150', 'fond de départ prérempli');
-  assert.equal(await theo.inputValue('#float-end'), '150', 'fond laissé prérempli');
+  // Seules les espèces se comptent : les fonds de caisse sont préremplis sur deux lignes, pas de couverts à taper.
+  await theo.locator('[data-float="start"]').getByText(/150,00\s€/).waitFor();
+  await theo.locator('[data-float="end"]').getByText(/150,00\s€/).waitFor();
+  assert.equal(await theo.locator('#float-start').count(), 0, 'le fond de départ ne se tape plus');
+  assert.equal(await theo.locator('#z-covers').count(), 0, 'ni les couverts');
+  await theo.getByTestId('auto-read-at').getByText(/toutes les heures/).waitFor();
   for (const [id, v] of [['#cnt-5000', '9'], ['#cnt-2000', '1'], ['#cnt-50', '1']]) await theo.fill(id, v);
   await theo.getByTestId('cash-counted').getByText(/470,50\s€/).waitFor();
   await theo.locator('[data-gap="Écart espèces"]').getByText(/^0,00\s€$/).waitFor();
@@ -2542,6 +2553,10 @@ async function main() {
   await theo.getByTestId('bank-deposit').getByText(/320,50\s€/).waitFor();
   await noOverflow(theo, 'fermeture de caisse automatique');
   await shot(theo, '13zo-caisse-automatique');
+  // « Modifier » rouvre les fonds, préremplis.
+  await theo.click('#floats-edit');
+  assert.equal(await theo.inputValue('#float-start'), '150', 'fond de départ prérempli');
+  assert.equal(await theo.inputValue('#float-end'), '150', 'fond laissé prérempli');
   await theo.getByRole('button', { name: 'Clôturer la caisse' }).click();
   await see(theo, 'Caisse clôturée');
   assert.equal(psql(`select z_total || ' ' || z_cash || ' ' || z_meal || ' ' || tpe_total || ' ' || card_gap || ' ' || cash_gap || ' ' || tips from public.cash_closings where day = '${cashDay}'`),
@@ -2579,6 +2594,62 @@ async function main() {
   psql(`delete from vault.decrypted_secrets where name in ('zelty_api_key', 'yavin_api_key'); delete from public.cash_sync where true;
         delete from net._http_response where true`);
   step("caisse automatique : Zelty et Yavin donnent le CA, les paiements et le terminal ; Théo ne compte que les espèces, les écarts sont relevés ; si la fonction ne répond pas, le gérant voit pourquoi");
+
+  // 13 vicies. Compteur d'heures : Théo (30 h sur 5 jours) a travaillé 4 × 8 h la semaine dernière et était malade le samedi.
+  const lastWeek = psql(`select date_trunc('week', public.service_day()::timestamp)::date - 7`);
+  psql(`update public.hours_bank_settings set start_on = '${lastWeek}' where id;
+        update public.profiles set created_at = now() - interval '30 days' where first_name = 'Théo';
+        delete from public.leave_requests where profile_id = (select id from public.profiles where first_name = 'Théo')
+          and end_date >= '${lastWeek}' and start_date <= '${lastWeek}'::date + 6;
+        delete from public.time_entries where profile_id = (select id from public.profiles where first_name = 'Théo')
+          and clock_in >= ('${lastWeek}'::date + time '05:00') at time zone 'Europe/Paris'
+          and clock_in < ('${lastWeek}'::date + 7 + time '05:00') at time zone 'Europe/Paris';
+        insert into public.time_entries (profile_id, clock_in, clock_out, source)
+          select p.id, ('${lastWeek}'::date + i + time '11:00') at time zone 'Europe/Paris', ('${lastWeek}'::date + i + time '19:00') at time zone 'Europe/Paris', 'manuel'
+          from public.profiles p cross join generate_series(1, 4) i where p.first_name = 'Théo';
+        insert into public.leave_requests (profile_id, kind, start_date, end_date, status, reason)
+          select id, 'conge', '${lastWeek}'::date + 5, '${lastWeek}'::date + 5, 'approved', 'maladie' from public.profiles where first_name = 'Théo'`);
+  await theo.goto(APP + '#/');
+  await theo.goto(APP + '#/pointeuse');
+  const myBank = theo.getByTestId('my-hour-bank');
+  await myBank.locator('[data-balance]').getByText('8 h à récupérer').waitFor();
+  await myBank.locator(`[data-week="${lastWeek}"]`).getByText("32 h pointées + 6 h d'absence sur 30 h").waitFor();
+  await myBank.locator('[data-week="current"]').waitFor();
+  await noOverflow(theo, 'mon compteur d\'heures');
+  await shot(theo, '13zp-mon-compteur');
+  // Le gérant : la fiche de Théo dit ce que vaut une journée ; le compteur de l'équipe, un paiement d'heures, un jour fermé.
+  await boss.goto(APP + '#/equipe');
+  await boss.locator('button.row', { hasText: 'Théo Martin' }).click();
+  assert.equal(await boss.inputValue('#m-days'), '5', 'cinq jours par défaut');
+  await see(boss, "une journée d'absence compte pour 6 h");
+  await boss.getByRole('button', { name: 'Fermer' }).click();
+  await boss.goto(APP + '#/pointeuse');
+  await boss.getByRole('button', { name: 'Équipe' }).click();
+  const teamBank = boss.getByTestId('team-hour-bank');
+  await teamBank.locator('[data-bank="Théo"]').getByText('8 h à récupérer').waitFor();
+  await boss.getByRole('button', { name: 'Compteur de Théo' }).click();
+  const theoBank = boss.getByTestId('person-hour-bank');
+  await theoBank.locator(`[data-week="${lastWeek}"]`).getByText('+8 h').waitFor();
+  await boss.getByRole('button', { name: 'Heures payées' }).click();
+  await boss.fill('#adj-hours', '3');
+  await boss.fill('#adj-note', 'Payées sur décembre');
+  await boss.getByRole('button', { name: 'Ajouter au compteur' }).click();
+  await see(boss, 'Compteur mis à jour');
+  await theoBank.locator('[data-balance]').getByText('5 h à récupérer').waitFor();
+  await boss.locator('[data-adjust="paiement"]').getByText('Payées sur décembre', { exact: false }).waitFor();
+  await shot(boss, '13zp-compteur-de-theo');
+  await boss.getByRole('button', { name: 'Fermer' }).click();
+  await boss.click('#bank-settings');
+  await boss.fill('#closed-day', psql(`select '${lastWeek}'::date + 6`));
+  await boss.fill('#closed-note', 'Fermeture exceptionnelle');
+  await boss.getByRole('button', { name: 'Ajouter ce jour' }).click();
+  await see(boss, 'Jour de fermeture noté');
+  await boss.getByRole('button', { name: 'Fermer' }).click();
+  await teamBank.locator('[data-bank="Théo"]').getByText('11 h à récupérer').waitFor();
+  await noOverflow(boss, "compteur d'heures de l'équipe");
+  await shot(boss, '13zp-compteur-equipe');
+  assert.equal(psql(`select count(*) from public.hour_adjustments where kind = 'paiement' and minutes = -180 and note = 'Payées sur décembre'`), '1', 'le paiement est gardé');
+  step("compteur d'heures : chaque semaine, heures pointées et absences comparées au contrat ; Théo voit son solde, le gérant ajoute des heures payées et un jour de fermeture");
 
   // 14. Le gérant désactive Théo : il perd l'accès.
   await boss.goto(APP + '#/equipe');

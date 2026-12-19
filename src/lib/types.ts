@@ -12,6 +12,8 @@ export interface Profile {
   job: string;
   contract: Contract;
   weekly_hours: number;
+  /** Jours travaillés par semaine (migration 0045) : une absence compte pour heures ÷ jours. */
+  work_days?: number;
   active: boolean;
   /** A choisi (ou reçu) un code PIN pour l'iPad partagé. */
   has_pin: boolean;

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
 import { Navigate, useNavigate, useSearchParams } from 'react-router-dom';
 import { Icon } from '../components/Icon';
+import { MyHourBank, TeamHourBank } from '../components/HourBank';
 import { PunchSheet } from '../components/PunchSheet';
 import { CodeView, useRollingCode } from '../components/RollingCode';
 import { Avatar, Chips, Field, Layout, Loading, Section, Sheet, Spinner, useToast } from '../components/ui';
@@ -123,6 +124,7 @@ function Mine({ me }: { me: Profile }) {
             </>
           )}
         </div>
+        <MyHourBank />
       </div>
 
       <Section title="Mes heures">
@@ -254,6 +256,8 @@ function TeamView() {
               </div>
             )}
           </Section>
+
+          {editor && <TeamHourBank />}
         </div>
 
         <Section title="Pointages">

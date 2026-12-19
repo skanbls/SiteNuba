@@ -5,6 +5,7 @@ import { Icon } from '../components/Icon';
 import { RightsPicker } from '../components/Rights';
 import { Avatar, Field, Layout, Loading, Section, Sheet, Spinner, useToast } from '../components/ui';
 import { useAllRights, useDriveFiles, useFolders, useRefresh, useTeam, useTeamDocuments } from '../lib/data';
+import { hm } from '../lib/hourBank';
 import { AREAS, type Area } from '../lib/rights';
 import { useMe } from '../lib/session';
 import { appUrl, frError, supabase } from '../lib/supabase';
@@ -93,6 +94,7 @@ function MemberSheet({ member, self, areas: oldAreas, folder: oldFolder, onClose
   const [job, setJob] = useState(old?.job ?? '');
   const [contract, setContract] = useState<Contract>(old?.contract ?? 'cdi');
   const [hours, setHours] = useState(String(old?.weekly_hours ?? 35));
+  const [days, setDays] = useState(String(old?.work_days ?? 5));
   const [pin, setPin] = useState('');
   const [areas, setAreas] = useState<Area[]>(oldAreas);
   const [folder, setFolder] = useState(oldFolder);
@@ -120,7 +122,9 @@ function MemberSheet({ member, self, areas: oldAreas, folder: oldFolder, onClose
     const url = folder.trim();
     if (url && !/^https:\/\/\S+$/.test(url)) return setErr('Le lien du dossier doit commencer par https://');
     const rightsChanged = role === 'responsable' && [...areas].sort().join() !== [...oldAreas].sort().join();
-    const row = { first_name: first, last_name: last, email: email.trim() || null, role, job, contract, weekly_hours: h };
+    const row: Record<string, unknown> = { first_name: first, last_name: last, email: email.trim() || null, role, job, contract, weekly_hours: h };
+    // Jours travaillés (0045) : envoyés seulement s'ils changent, pour qu'une fiche s'enregistre aussi avant la mise à jour.
+    if (Number(days) !== (old?.work_days ?? 5)) row.work_days = Number(days);
     setBusy(true);
     setErr('');
     const saved = id
@@ -140,10 +144,10 @@ function MemberSheet({ member, self, areas: oldAreas, folder: oldFolder, onClose
     }
     setBusy(false);
     if (error) {
-      await refresh('team', 'rights', 'folders');
+      await refresh('team', 'rights', 'folders', 'entries');
       return setErr(frError(error));
     }
-    await refresh('team', 'rights', 'folders');
+    await refresh('team', 'rights', 'folders', 'entries');
     toast(old ? 'Fiche enregistrée' : email.trim() ? `${first.trim()} peut maintenant créer son compte avec cette adresse` : `${first.trim()} peut utiliser l'iPad avec son code PIN`);
     onClose();
   }
@@ -185,6 +189,13 @@ function MemberSheet({ member, self, areas: oldAreas, folder: oldFolder, onClose
             <input className="in" id="m-hours" inputMode="decimal" value={hours} onChange={(e) => setHours(e.target.value)} />
           </Field>
         </div>
+        {contract !== 'extra' && (
+          <Field label="Jours travaillés par semaine" hint={`Pour le compteur d'heures : une journée d'absence compte pour ${hm(((Number(hours.replace(',', '.')) || 0) * 60) / (Number(days) || 5))}.`}>
+            <select className="in" id="m-days" value={days} onChange={(e) => setDays(e.target.value)}>
+              {[1, 2, 3, 4, 5, 6].map((n) => (<option key={n} value={n}>{n} jour{n > 1 ? 's' : ''}</option>))}
+            </select>
+          </Field>
+        )}
         {role === 'responsable' && (
           <div className="field">
             <span>Ce que cette personne peut modifier</span>

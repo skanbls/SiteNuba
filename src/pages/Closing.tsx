@@ -80,8 +80,9 @@ export default function Closing() {
       if (error) throw error;
       return data as Got;
     },
-    // Pendant une lecture de Zelty et Yavin, l'écran se met à jour tout seul.
-    refetchInterval: (q) => (autoPending(q.state.data?.auto) ? 2500 : false),
+    // Pendant une lecture de Zelty et Yavin, l'écran se met à jour tout seul ; sinon chaque minute (0045 : la base
+    // lit Zelty toutes les heures, et toutes les 5 minutes tant que la fermeture est ouverte).
+    refetchInterval: (q) => (autoPending(q.state.data?.auto) ? 2500 : q.state.data?.auto?.configured ? 60_000 : false),
   });
 
   return (
@@ -129,13 +130,24 @@ function ClosingForm({ got }: { got: Got }) {
   // Avec Zelty, seul l'écart d'espèces demande une explication (comme la base).
   const gap = zk ? Math.abs(k.cashGap ?? 0) : maxGap(k);
   const manualZ = !autoOn || (!z && !pending);
+  // Avec Zelty, les fonds de caisse préremplis (la veille, le fond habituel) tiennent sur deux lignes : seules les
+  // espèces se comptent. « Modifier » rouvre les champs ; un fond vide les montre tout de suite.
+  const [editFloats, setEditFloats] = useState(false);
+  const floatsShort = autoOn && !editFloats && num(f.float_start) !== null && num(f.float_end) !== null;
   const set = (key: keyof Form) => (e: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => setF((x) => ({ ...x, [key]: e.target.value }));
   const closingLists = (checklists.data ?? []).filter((l) => /fermeture/i.test(l.name));
 
-  // En ouvrant la fermeture du jour, la base demande une lecture de Zelty et Yavin.
+  // En ouvrant la fermeture du jour, la base demande une lecture de Zelty et Yavin ; puis toutes les 5 minutes
+  // tant que l'écran reste ouvert (l'iPad ne ferme jamais l'appli), seulement quand il est affiché.
   useEffect(() => {
     if (!autoOn || ro || closed) return;
-    void supabase.rpc('cash_sync_request', { p_day: got.day, p_force: false }).then(() => qc.invalidateQueries({ queryKey: ['caisse', 'jour'] }));
+    const read = () => {
+      if (document.visibilityState === 'hidden') return;
+      void supabase.rpc('cash_sync_request', { p_day: got.day, p_force: false }).then(() => qc.invalidateQueries({ queryKey: ['caisse', 'jour'] }));
+    };
+    read();
+    const t = window.setInterval(read, 5 * 60_000);
+    return () => window.clearInterval(t);
   }, [autoOn, ro, closed, got.day, qc]);
 
   /** Relit Zelty et Yavin et attend la réponse (30 secondes au plus). */
@@ -320,8 +332,7 @@ function ClosingForm({ got }: { got: Got }) {
           {z && z.open_orders > 0 && (
             <p className="note" data-testid="open-orders"><span className="pill warn">{plural(z.open_orders, 'addition')} encore ouverte{z.open_orders > 1 ? 's' : ''}</span> dans Zelty : encaisse-les avant de compter, puis touche « Actualiser ».</p>
           )}
-          {z && z.covers === null && money('z_covers', 'Couverts', "Zelty ne les compte pas : indique-les si tu les connais.")}
-          {auto?.finished_at && !pending && <p className="note">Lu à {fmtTime(auto.finished_at)}. Rien à recopier : le CA, les paiements et le terminal arrivent tout seuls.</p>}
+          {auto?.finished_at && !pending && <p className="note" data-testid="auto-read-at">Lu à {fmtTime(auto.finished_at)}, mis à jour tout seul toutes les heures (toutes les 5 minutes sur cet écran). Rien à recopier : le CA, les paiements et le terminal arrivent tout seuls.</p>}
         </Section>
       )}
 
@@ -352,7 +363,13 @@ function ClosingForm({ got }: { got: Got }) {
       </Section>}
 
       <Section title={autoOn ? '2. Les espèces : la seule chose à compter' : '2. Les espèces'}>
-        {money('float_start', 'Fond de caisse au départ', got.previous_float !== null ? `Laissé hier : ${eur(got.previous_float)}` : undefined)}
+        {floatsShort ? (
+          <div className="list" data-testid="floats">
+            <div className="row" data-float="start"><span className="grow t">Fond de caisse au départ</span><span className="end num">{eur(num(f.float_start))}</span></div>
+            <div className="row" data-float="end"><span className="grow"><span className="t">Fond laissé pour demain</span><span className="sub">Le reste part en banque.</span></span><span className="end num">{eur(num(f.float_end))}</span></div>
+            {!ro && <button type="button" className="link" id="floats-edit" style={{ alignSelf: 'flex-start', padding: '8px 12px' }} onClick={() => setEditFloats(true)}>Pas le bon fond ? Modifier</button>}
+          </div>
+        ) : money('float_start', 'Fond de caisse au départ', got.previous_float !== null ? `Laissé hier : ${eur(got.previous_float)}` : undefined)}
         <div className="field">
           <span>Comptage, billet par billet et pièce par pièce</span>
           <div className="denoms">
@@ -391,7 +408,7 @@ function ClosingForm({ got }: { got: Got }) {
             <small data-testid="receipts-missing">Prends en photo la facture ou le ticket de chaque achat (« Facture ») : il reste une trace pour le gérant et la comptable.</small>
           )}
         </div>
-        {money('float_end', 'Fond laissé pour demain', 'Le reste part en banque.')}
+        {!floatsShort && money('float_end', 'Fond laissé pour demain', 'Le reste part en banque.')}
       </Section>
 
       {!autoOn && (
@@ -474,8 +491,10 @@ export function History({ onOpen, accountant = false }: { onOpen?: (day: string)
   });
   const rows = list.data ?? [];
   const closed = rows.filter((c) => c.status === 'closed');
-  const ca = closed.reduce((t, c) => t + (c.z_total ?? 0), 0);
-  const covers = closed.reduce((t, c) => t + (c.z_covers ?? 0), 0);
+  // 0045 : chaque jour avec des ventes lues dans Zelty a sa fermeture, même si les espèces ne sont pas encore comptées.
+  const sold = rows.filter((c) => c.status === 'closed' || !!c.z_detail);
+  const ca = sold.reduce((t, c) => t + (c.z_total ?? 0), 0);
+  const covers = sold.reduce((t, c) => t + (c.z_covers ?? 0), 0);
   const gaps = closed.reduce((t, c) => t + (c.cash_gap ?? 0), 0);
 
   async function showReceipt(day: string, e: CashClosing['expenses'][number]) {
@@ -524,7 +543,7 @@ export function History({ onOpen, accountant = false }: { onOpen?: (day: string)
                     <span className="sub num">{eur(c.z_total)} TTC{c.z_covers ? ` · ${c.z_covers} couverts` : ''}{c.closed_by && names.get(c.closed_by) ? ` · ${names.get(c.closed_by)}` : ''}</span>
                   </span>
                   <span className="end">
-                    {c.status === 'draft' ? <span className="pill warn">Brouillon</span>
+                    {c.status === 'draft' ? <span className="pill warn">{c.cash_counted === null ? 'Espèces à compter' : 'Brouillon'}</span>
                       : worst(c) > GAP_LIMIT ? <span className="pill bad">Écart {signed(worstGap(c))}</span> : <span className="pill ok">Juste</span>}
                     {(c.expenses ?? []).length > 0 && (accountant
                       ? <button type="button" className="btn sm" data-buys onClick={() => setBuys(c)}><Icon name="doc" size={16} />Achats {receipts(c)}</button>
