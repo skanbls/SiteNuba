@@ -7,6 +7,7 @@ import type { DriveFile } from './driveTree';
 import type { Delivery, InvoiceList, MercProduct } from './deliveries';
 import { supabase } from './supabase';
 import type { MercProcess } from './process';
+import type { PlanningHours } from './planningHours';
 import type { EventNeed, MenuLineIn, Outlook, StockLink, StockMove } from './stockOut';
 import type { StockCheck } from './stockValue';
 import type { HourBank, TeamBank } from './hourBank';
@@ -290,6 +291,27 @@ export function useHourBankTeam(enabled: boolean) {
       const { data, error } = await supabase.rpc('hours_bank_team');
       if (error) throw error;
       return data as TeamBank;
+    },
+  });
+}
+
+/**
+ * Planning comparé aux pointages (migration 0047) : la semaine de chacun, ses pointages et son compteur.
+ * Sous la clé « shifts » : un service ajouté ou déplacé recalcule le compteur au bout de la ligne.
+ * Sans la 0047 (PGRST202) : null, le planning reste comme avant.
+ */
+export function usePlanningHours(week: string) {
+  return useQuery({
+    queryKey: ['shifts', 'hours', week],
+    staleTime: 30_000,
+    refetchInterval: 120_000,
+    queryFn: async () => {
+      const { data, error } = await supabase.rpc('planning_hours', { p_week: week });
+      if (error) {
+        if (error.code === 'PGRST202') return null;
+        throw error;
+      }
+      return data as PlanningHours;
     },
   });
 }

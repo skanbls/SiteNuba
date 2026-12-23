@@ -1,0 +1,153 @@
+/**
+ * Planning comparé aux pointages, compteur d'heures au bout de chaque ligne (migration 0047), comme sur Skello.
+ * La base rend la semaine de chacun (planning_hours) ; ici, la mise en face des services et des pointages, et les mots.
+ */
+import { hm } from './hourBank';
+
+export interface WeekEntry {
+  id: string; clock_in: string; clock_out: string | null; source: string; needs_review: boolean;
+  /** Minutes de pause. */
+  pause: number; on_break: boolean;
+}
+export interface WeekDay { day: string; planned: number; worked: number; credit: number }
+export interface PersonWeek {
+  profile_id: string;
+  /** Pas de compteur pour le gérant, un extra ou un contrat à 0 h. */
+  tracked: boolean;
+  /** Le compteur a commencé avant la fin de cette semaine. */
+  started: boolean;
+  start_on: string | null; contract: string; weekly_hours: number;
+  /** Minutes : contrat, prévu au planning, pointé (pauses déduites). */
+  expected: number; planned: number; worked: number;
+  /** Absences comptées, écart de la semaine, compteur avant la semaine et en fin de semaine si le planning est suivi. */
+  credit?: number; gap?: number; balance_start?: number; adjust_in?: number; balance_end?: number;
+  days: WeekDay[];
+  entries: WeekEntry[];
+}
+export interface PlanningHours { week: string; today: string; all: boolean; people: PersonWeek[] }
+
+type ShiftLike = { id: string; profile_id: string; starts_at: string; ends_at: string };
+export type RealTone = 'ok' | 'warn' | 'bad' | 'info';
+export interface Real {
+  status: 'ok' | 'late' | 'early' | 'over' | 'mixed' | 'missing' | 'waiting' | 'open';
+  tone: RealTone;
+  /** Ce qu'affiche la case : « 11:02 – 18:01 », « Pas pointé », « En service depuis 11:03 ». */
+  text: string;
+  /** Le détail : « retard 12 min », « parti 20 min plus tôt », « +30 min ». */
+  note: string;
+  entries: WeekEntry[];
+}
+
+/** Tolérances : 5 minutes de retard ou d'avance au départ ; 15 minutes de plus avant de le signaler. */
+export const LATE_MIN = 5;
+export const OVER_MIN = 15;
+
+const ms = (iso: string) => new Date(iso).getTime();
+const time = (iso: string) => new Date(iso).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
+const mins = (a: number, b: number) => Math.round((a - b) / 60000);
+const overlap = (a0: number, a1: number, b0: number, b1: number) => Math.max(0, Math.min(a1, b1) - Math.max(a0, b0));
+
+/**
+ * Met chaque pointage en face du service de la même personne qu'il recouvre le plus (ou du plus proche, à deux heures
+ * près) ; les autres sont « hors planning ». Un service passé sans pointage : « Pas pointé ».
+ */
+export function matchShifts(shifts: ShiftLike[], entries: WeekEntry[], now: number): { byShift: Map<string, Real>; extra: WeekEntry[] } {
+  const mine = [...shifts].sort((a, b) => a.starts_at.localeCompare(b.starts_at));
+  const given = new Map<string, WeekEntry[]>();
+  const extra: WeekEntry[] = [];
+  for (const e of entries) {
+    const e0 = ms(e.clock_in);
+    const e1 = e.clock_out ? ms(e.clock_out) : Math.max(now, e0);
+    let best: ShiftLike | null = null;
+    let score = 0;
+    for (const s of mine) {
+      const o = overlap(e0, e1, ms(s.starts_at), ms(s.ends_at));
+      if (o > score) { best = s; score = o; }
+    }
+    if (!best) {
+      // Arrivé et reparti avant le service, ou juste après : le plus proche, à deux heures près.
+      let gap = 2 * 3_600_000;
+      for (const s of mine) {
+        const d = Math.min(Math.abs(e1 - ms(s.starts_at)), Math.abs(e0 - ms(s.ends_at)));
+        if (d <= gap) { best = s; gap = d; }
+      }
+    }
+    if (best) given.set(best.id, [...(given.get(best.id) ?? []), e]);
+    else extra.push(e);
+  }
+  const byShift = new Map<string, Real>();
+  for (const s of mine) {
+    const list = (given.get(s.id) ?? []).sort((a, b) => a.clock_in.localeCompare(b.clock_in));
+    const s0 = ms(s.starts_at);
+    const s1 = ms(s.ends_at);
+    if (list.length === 0) {
+      if (now >= s1) byShift.set(s.id, { status: 'missing', tone: 'bad', text: 'Pas pointé', note: '', entries: [] });
+      else if (now >= s0 + LATE_MIN * 60000) byShift.set(s.id, { status: 'waiting', tone: 'warn', text: 'Pas encore pointé', note: `retard ${hm(mins(now, s0))}`, entries: [] });
+      continue;
+    }
+    const first = list[0];
+    const last = list[list.length - 1];
+    const late = mins(ms(first.clock_in), s0);
+    const lateNote = late > LATE_MIN ? `retard ${hm(late)}` : '';
+    if (!last.clock_out) {
+      byShift.set(s.id, { status: 'open', tone: late > LATE_MIN ? 'warn' : 'info', text: `En service depuis ${time(first.clock_in)}`, note: lateNote, entries: list });
+      continue;
+    }
+    const early = mins(s1, ms(last.clock_out));
+    const notes = [lateNote, early > LATE_MIN ? `parti ${hm(early)} plus tôt` : '', -early > OVER_MIN ? `+${hm(-early)}` : ''].filter(Boolean);
+    const status: Real['status'] = notes.length === 0 ? 'ok' : notes.length > 1 ? 'mixed' : late > LATE_MIN ? 'late' : early > LATE_MIN ? 'early' : 'over';
+    byShift.set(s.id, {
+      status,
+      tone: status === 'ok' ? 'ok' : status === 'over' ? 'info' : 'warn',
+      text: list.length > 1 ? list.map((e) => `${time(e.clock_in)}–${e.clock_out ? time(e.clock_out) : '…'}`).join(', ') : `${time(first.clock_in)}–${time(last.clock_out)}`,
+      note: notes.join(' · '),
+      entries: list,
+    });
+  }
+  return { byShift, extra };
+}
+
+/** Le jour de service (5 h – 5 h, heure de Paris) d'un instant. */
+export function serviceDay(iso: string): string {
+  const d = new Date(new Date(iso).getTime() - 5 * 3_600_000);
+  const p = new Intl.DateTimeFormat('fr-CA', { timeZone: 'Europe/Paris', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(d);
+  const v = (t: string) => p.find((x) => x.type === t)?.value ?? '';
+  return `${v('year')}-${v('month')}-${v('day')}`;
+}
+
+/** Minutes signées : « +1 h 30 », « −2 h », « 0 h ». */
+export function signed(min: number): string {
+  if (Math.abs(min) < 1) return '0 h';
+  return `${min > 0 ? '+' : '−'}${hm(min)}`;
+}
+
+/**
+ * Le bout de la ligne : le compteur en fin de semaine, si le planning est suivi, et ce qu'il faut faire.
+ * Semaine en cours ou à venir : « ajoute 2 h » ou « retire 1 h 30 » ; semaine passée : « à rattraper », « à récupérer ».
+ */
+export function counterEnd(p: PersonWeek, week: string, today: string): { value: string; hint: string; tone: 'ok' | 'warn' | 'info' } | null {
+  if (!p.tracked) return null;
+  if (!p.started || p.balance_end === undefined) {
+    return p.start_on ? { value: '', hint: `compteur à partir du ${frDay(p.start_on)}`, tone: 'info' } : null;
+  }
+  const end = p.balance_end;
+  const past = addDays(week, 7) <= today;
+  if (Math.abs(end) < 15) return { value: signed(0), hint: 'à jour', tone: 'ok' };
+  if (end < 0) return { value: signed(end), hint: past ? `${hm(end)} à rattraper` : `ajoute ${hm(end)}`, tone: 'warn' };
+  return { value: signed(end), hint: past ? `${hm(end)} à récupérer` : `retire ${hm(end)}`, tone: 'info' };
+}
+
+/** Une phrase pour les détails : « Compteur : +1 h avant la semaine, −2 h après si le planning est suivi. » */
+export function counterLine(p: PersonWeek, week: string, today: string): string {
+  if (!p.tracked || !p.started || p.balance_start === undefined || p.balance_end === undefined) return '';
+  const past = addDays(week, 7) <= today;
+  const adj = p.adjust_in ? ` (dont ${signed(p.adjust_in)} d'ajustement)` : '';
+  return `Compteur : ${signed(p.balance_start)} avant la semaine, ${signed(p.balance_end)} ${past ? 'à la fin' : 'à la fin si le planning est suivi'}${adj}.`;
+}
+
+function addDays(day: string, n: number): string {
+  const d = new Date(`${day}T12:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + n);
+  return d.toISOString().slice(0, 10);
+}
+const frDay = (day: string) => new Date(`${day}T12:00:00Z`).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short', timeZone: 'UTC' });

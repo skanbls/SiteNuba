@@ -2,7 +2,9 @@ import { useCallback, useMemo, useState, type FormEvent } from 'react';
 import { DocumentSheet } from '../components/Documents';
 import { Icon } from '../components/Icon';
 import { Avatar, Field, Layout, Loading, Section, Sheet, Spinner, useToast } from '../components/ui';
-import { useLeaves, useRefresh, useShifts, useSites, useSwaps, useTeam } from '../lib/data';
+import { useLeaves, usePlanningHours, useRefresh, useShifts, useSites, useSwaps, useTeam } from '../lib/data';
+import { hm } from '../lib/hourBank';
+import { counterEnd, counterLine, matchShifts, serviceDay, type PersonWeek, type Real, type WeekEntry } from '../lib/planningHours';
 import { useMe, useSession } from '../lib/session';
 import { frError, supabase } from '../lib/supabase';
 import { addDays, dayKey, fmtDateShort, fmtDur, fmtTime, shiftRange, timeInput, weekStart } from '../lib/time';
@@ -27,6 +29,9 @@ const leaveTag = (l: LeaveRequest) =>
   `${l.kind === 'indisponibilite' ? 'Indispo' : l.reason ? REASON_SHORT[l.reason] : 'Absent'}${l.part === 'am' ? ' (matin)' : l.part === 'pm' ? ' (ap.-midi)' : ''}`;
 
 type Editing = { shift: Shift } | { profileId: string; day: string } | null;
+
+/** Ce qui a été pointé, en face d'un service (0047) : « Pointé 11:02–18:01 », « Pas pointé »… */
+const realLabel = (r: Real) => (['ok', 'late', 'early', 'over', 'mixed'].includes(r.status) ? `Pointé ${r.text}` : r.text);
 
 export default function Planning() {
   const me = useMe();
@@ -55,6 +60,28 @@ export default function Planning() {
   const list = (shifts.data ?? []).filter((s) => people.get(s.profile_id)?.on_planning !== false);
   const allLeaves = leaves.data ?? [];
 
+  // 0047 : les pointages en face des services, et le compteur d'heures au bout de chaque ligne (comme sur Skello).
+  const weekKey = dayKey(week);
+  const hoursQ = usePlanningHours(weekKey);
+  const hd = hoursQ.data ?? null;
+  const hoursOf = useMemo(() => new Map<string, PersonWeek>((hd?.people ?? []).map((h) => [h.profile_id, h])), [hd]);
+  const reals = useMemo(() => {
+    const byShift = new Map<string, Real>();
+    const extra = new Map<string, WeekEntry[]>();
+    const now = Date.now();
+    for (const h of hd?.people ?? []) {
+      const r = matchShifts(list.filter((s) => s.profile_id === h.profile_id), h.entries, now);
+      r.byShift.forEach((v, k) => byShift.set(k, v));
+      for (const e of r.extra) {
+        const k = `${h.profile_id}|${serviceDay(e.clock_in)}`;
+        extra.set(k, [...(extra.get(k) ?? []), e]);
+      }
+    }
+    return { byShift, extra };
+  }, [hd, list]);
+  const showTotals = !!hd && hd.people.some((h) => people.get(h.profile_id)?.on_planning !== false);
+  const today = hd?.today ?? todayKey;
+
   const [editing, setEditing] = useState<Editing>(null);
   const [leaveSheet, setLeaveSheet] = useState(false);
   const [swapSheet, setSwapSheet] = useState(false);
@@ -78,6 +105,8 @@ export default function Planning() {
     const ia = AREAS.indexOf(a.area), ib = AREAS.indexOf(b.area);
     return (ia < 0 ? 9 : ia) - (ib < 0 ? 9 : ib) || a.starts_at.localeCompare(b.starts_at);
   });
+
+  const dayExtras = shown.flatMap((p) => (reals.extra.get(`${p.id}|${day}`) ?? []).map((e) => ({ p, e })));
 
   const totals = shown.map((p) => ({ p, ms: list.filter((s) => s.profile_id === p.id).reduce((t, s) => t + shiftMs(s), 0) }));
   const weekLeaves = allLeaves.filter((l) => l.status === 'approved' && l.start_date < dayKey(weekEnd) && l.end_date >= dayKey(week) && people.get(l.profile_id)?.on_planning !== false);
@@ -188,9 +217,10 @@ export default function Planning() {
         </div>
         {shifts.isLoading ? <Loading /> : shifts.error ? <div className="list"><p className="empty err">{frError(shifts.error)}</p></div> : (
           <div className="list">
-            {ofDay.length === 0 && <p className="empty">Aucun service prévu ce jour-là.</p>}
+            {ofDay.length === 0 && dayExtras.length === 0 && <p className="empty">Aucun service prévu ce jour-là.</p>}
             {ofDay.map((s) => {
               const p = people.get(s.profile_id);
+              const r = reals.byShift.get(s.id);
               const body = (
                 <>
                   <Avatar p={p} />
@@ -204,6 +234,7 @@ export default function Planning() {
                     <div style={{ textAlign: 'right' }}>
                       <span className="t num" style={{ display: 'block' }}>{fmtTime(s.starts_at)} – {fmtTime(s.ends_at)}</span>
                       <span className="sub num">{fmtDur(shiftMs(s))}</span>
+                      {r && <span className={`sub num real ${r.tone}`} data-real={r.status} style={{ display: 'block' }}>{realLabel(r)}{r.note ? ` · ${r.note}` : ''}</span>}
                     </div>
                   </div>
                 </>
@@ -212,6 +243,19 @@ export default function Planning() {
                 ? <button type="button" className="row wrap" key={s.id} onClick={() => setEditing({ shift: s })}>{body}</button>
                 : <div className="row wrap" key={s.id}>{body}</div>;
             })}
+            {dayExtras.map(({ p, e }) => (
+              <div className="row wrap" key={e.id} data-extra-row={p?.first_name}>
+                <Avatar p={p} />
+                <div className="grow">
+                  <span className="t">{fullName(p)}{p?.id === me.id ? ' (toi)' : ''}</span>
+                  <span className="tag a-autre">Hors planning</span>
+                </div>
+                <div className="end" style={{ textAlign: 'right', display: 'block' }}>
+                  <span className="t num" style={{ display: 'block' }}>{fmtTime(e.clock_in)} – {e.clock_out ? fmtTime(e.clock_out) : '…'}</span>
+                  <span className="sub">Pointé sans service prévu</span>
+                </div>
+              </div>
+            ))}
           </div>
         )}
         {editor && !shifts.isLoading && list.length === 0 && (
@@ -226,6 +270,7 @@ export default function Planning() {
               <tr>
                 <th></th>
                 {days.map((d, i) => (<th key={i} className={dayKey(d) === todayKey ? 'today' : undefined}>{DAYS[i]} {d.getDate()}</th>))}
+                {showTotals && <th className="tot">Semaine</th>}
               </tr>
             </thead>
             <tbody>
@@ -238,16 +283,30 @@ export default function Planning() {
                     const away = leaveOn(allLeaves, p.id, k);
                     return (
                       <td key={k}>
-                        {mine.map((s) => editor ? (
-                          <button type="button" key={s.id} className={`shift ${areaClass(s.area)}${s.source === 'sheet' ? ' from-sheet' : ''}`} onClick={() => setEditing({ shift: s })}
-                            aria-label={`${p.first_name}, ${shiftLine(s)}${s.source === 'sheet' ? ', venu du fichier' : ''}`} data-source={s.source}>
-                            {fmtTime(s.starts_at)}–{fmtTime(s.ends_at)}<small>{s.area || 'Poste non précisé'}</small>
-                          </button>
-                        ) : (
-                          <span key={s.id} className={`shift ${areaClass(s.area)}${s.source === 'sheet' ? ' from-sheet' : ''}`} data-source={s.source}>{fmtTime(s.starts_at)}–{fmtTime(s.ends_at)}<small>{s.area || 'Poste non précisé'}</small></span>
+                        {mine.map((s) => {
+                          const r = reals.byShift.get(s.id);
+                          const real = r && (
+                            <>
+                              <small className={`real ${r.tone}`} data-real={r.status}>{r.status === 'open' ? `Depuis ${fmtTime(r.entries[0].clock_in)}` : r.text}</small>
+                              {r.note && <small className={`real ${r.tone}`}>{r.note}</small>}
+                            </>
+                          );
+                          return editor ? (
+                            <button type="button" key={s.id} className={`shift ${areaClass(s.area)}${s.source === 'sheet' ? ' from-sheet' : ''}`} onClick={() => setEditing({ shift: s })}
+                              aria-label={`${p.first_name}, ${shiftLine(s)}${s.source === 'sheet' ? ', venu du fichier' : ''}${r ? `, ${realLabel(r)}${r.note ? `, ${r.note}` : ''}` : ''}`} data-source={s.source}>
+                              {fmtTime(s.starts_at)}–{fmtTime(s.ends_at)}<small>{s.area || 'Poste non précisé'}</small>{real}
+                            </button>
+                          ) : (
+                            <span key={s.id} className={`shift ${areaClass(s.area)}${s.source === 'sheet' ? ' from-sheet' : ''}`} data-source={s.source}>{fmtTime(s.starts_at)}–{fmtTime(s.ends_at)}<small>{s.area || 'Poste non précisé'}</small>{real}</span>
+                          );
+                        })}
+                        {(reals.extra.get(`${p.id}|${k}`) ?? []).map((e) => (
+                          <span key={e.id} className="shift real-only" data-extra={`${p.first_name} ${k}`}>
+                            {fmtTime(e.clock_in)}–{e.clock_out ? fmtTime(e.clock_out) : '…'}<small>Pointé hors planning</small>
+                          </span>
                         ))}
                         {away && <span className="off away" data-away={`${p.first_name} ${k}`}>{leaveTag(away)}</span>}
-                        {mine.length === 0 && (away ? null : editor ? (
+                        {mine.length === 0 && !reals.extra.has(`${p.id}|${k}`) && (away ? null : editor ? (
                           <button type="button" className="add" onClick={() => setEditing({ profileId: p.id, day: k })} aria-label={`Ajouter un service pour ${p.first_name} le ${fmtDateShort(d)}`}>+</button>
                         ) : <span className="off">Repos</span>)}
                         {mine.length > 0 && editor && !away && (
@@ -256,6 +315,7 @@ export default function Planning() {
                       </td>
                     );
                   })}
+                  {showTotals && <WeekTotal h={hoursOf.get(p.id)} name={p.first_name} week={weekKey} today={today} />}
                 </tr>
               ))}
             </tbody>
@@ -263,6 +323,9 @@ export default function Planning() {
         </div>
         {editor && hiddenCount > 0 && (
           <p className="note" data-testid="planning-hidden-note">{hiddenCount === 1 ? '1 personne est masquée' : `${hiddenCount} personnes sont masquées`} du planning. Touche « Qui afficher » pour changer.</p>
+        )}
+        {showTotals && (
+          <p className="note" data-testid="planning-totals-note">Au bout de chaque ligne : les heures prévues cette semaine sur celles du contrat, puis le compteur d'heures en fin de semaine si le planning est suivi (heures pointées les jours passés, services prévus ensuite). « Ajoute 2 h » : il manque des heures ; « retire 1 h » : il y en a trop. Sous chaque service passé, les heures pointées : en vert à l'heure, en orange un retard ou un départ avant l'heure, en rouge pas pointé.</p>
         )}
         {editor && <p className="note">Touche une case vide pour ajouter un service, ou un service pour le modifier. Pour une coupure, touche le petit « + » sous le premier service, ou « Ajouter une coupure » en créant le service.</p>}
         {list.some((s) => s.source === 'sheet') && (
@@ -304,23 +367,28 @@ export default function Planning() {
           </Section>
 
           {manager && (
-            <Section title="Heures planifiées">
-              <div className="list">
+            <Section title="Heures de la semaine">
+              <div className="list" data-testid="planning-hours">
                 {totals.map(({ p, ms }) => {
                   const cap = p.weekly_hours * 3_600_000;
                   const extra = p.contract === 'extra' || cap === 0;
                   const over = !extra && ms > cap;
+                  const h = hoursOf.get(p.id);
+                  const ce = h ? counterEnd(h, weekKey, today) : null;
+                  const line = h ? counterLine(h, weekKey, today) : '';
                   return (
-                    <div className="row" key={p.id}>
+                    <div className="row" key={p.id} data-hours={p.first_name}>
                       <Avatar p={p} />
                       <div className="grow">
                         <span className="t">{fullName(p)}</span>
-                        <span className="sub">{p.job || (extra ? 'Extra' : '')}</span>
+                        <span className="sub">{[p.job || (extra ? 'Extra' : ''), h && h.worked > 0 ? `pointé ${hm(h.worked)}` : ''].filter(Boolean).join(' · ')}</span>
                         {!extra && <div className={'bar' + (over ? ' over' : '')}><i style={{ width: `${Math.min(100, (ms / cap) * 100)}%` }} /></div>}
+                        {line && <span className="sub">{line}</span>}
                       </div>
                       <div style={{ textAlign: 'right' }}>
                         <span className="t num" style={{ display: 'block' }}>{fmtDur(ms)}</span>
                         {over ? <span className="pill warn">+{fmtDur(ms - cap)}</span> : <span className="sub">{extra ? 'Extra' : `sur ${hours(p.weekly_hours)} h`}</span>}
+                        {ce && ce.value && <span className={`pill ${ce.tone}`} style={{ display: 'block', marginTop: 4 }}>{ce.hint}</span>}
                       </div>
                     </div>
                   );
@@ -655,5 +723,22 @@ function WhoSheet({ team, onClose }: { team: Profile[]; onClose: () => void }) {
         })}
       </div>
     </Sheet>
+  );
+}
+
+/* ---------- Le bout de la ligne : prévu sur contrat, compteur en fin de semaine (0047) ---------- */
+function WeekTotal({ h, name, week, today }: { h: PersonWeek | undefined; name: string; week: string; today: string }) {
+  if (!h) return <td className="tot" />;
+  const ce = counterEnd(h, week, today);
+  const label = [`${name} : ${hm(h.planned)} prévues`, h.tracked ? `sur ${hm(h.expected)}` : '', h.worked > 0 ? `${hm(h.worked)} pointées` : '',
+    ce?.value ? `compteur en fin de semaine ${ce.value}, ${ce.hint}` : ce?.hint ?? ''].filter(Boolean).join(', ');
+  return (
+    <td className="tot" data-week-total={name} aria-label={label}>
+      <span className="t num">{hm(h.planned)}{h.tracked && <small> / {hm(h.expected)}</small>}</span>
+      {h.worked > 0 && <small className="hint num">pointé {hm(h.worked)}</small>}
+      {ce?.value && <span className={`pill ${ce.tone}`} data-counter={ce.value}>{ce.value}</span>}
+      {ce && <small className="hint" data-counter-hint>{ce.hint}</small>}
+      {!h.tracked && <small className="hint">{h.contract === 'extra' ? 'extra' : 'sans compteur'}</small>}
+    </td>
   );
 }

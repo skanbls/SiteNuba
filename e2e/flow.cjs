@@ -2716,6 +2716,71 @@ async function main() {
   assert.equal(psql(`select count(*) from public.hour_adjustments where kind = 'paiement' and minutes = -180 and note = 'Payées sur décembre'`), '1', 'le paiement est gardé');
   step("compteur d'heures : chaque semaine, heures pointées et absences comparées au contrat ; Théo voit son solde, le gérant ajoute des heures payées et un jour de fermeture");
 
+  // 13 vicies semel. Planning comparé aux pointages (0047) : la semaine dernière de Théo, services prévus en face de ses pointages.
+  const theoId = psql(`select id from public.profiles where first_name = 'Théo'`);
+  const weekOf = (w) => `profile_id = '${theoId}' and starts_at >= ('${w}'::date + time '05:00') at time zone 'Europe/Paris'
+        and starts_at < ('${w}'::date + 7 + time '05:00') at time zone 'Europe/Paris'`;
+  const nextWeek = psql(`select '${lastWeek}'::date + 14`);
+  psql(`delete from public.shifts where ${weekOf(lastWeek)};
+        delete from public.shifts where ${weekOf(nextWeek)};
+        insert into public.shifts (profile_id, starts_at, ends_at, area)
+          select '${theoId}', ('${lastWeek}'::date + d + t0) at time zone 'Europe/Paris', ('${lastWeek}'::date + d + t1) at time zone 'Europe/Paris', 'Salle'
+          from (values (1, time '11:00', time '19:00'), (2, time '10:30', time '19:00'), (3, time '11:00', time '19:00'),
+                       (4, time '11:00', time '19:00'), (6, time '11:00', time '15:00')) v(d, t0, t1);
+        insert into public.time_entries (profile_id, clock_in, clock_out, source)
+          values ('${theoId}', ('${lastWeek}'::date + time '09:00') at time zone 'Europe/Paris', ('${lastWeek}'::date + time '10:00') at time zone 'Europe/Paris', 'manuel')`);
+  await boss.goto(APP + '#/planning');
+  await boss.reload();
+  await boss.getByRole('button', { name: 'Semaine précédente' }).click();
+  const theoWeek = boss.locator('table.week tbody tr', { has: boss.locator('th', { hasText: 'Théo' }) });
+  await theoWeek.locator('[data-real="ok"]', { hasText: '11:00–19:00' }).first().waitFor();
+  assert.equal(await theoWeek.locator('[data-real="ok"]').count(), 3, 'trois services à l\'heure');
+  await theoWeek.locator('[data-real="late"]', { hasText: '11:00–19:00' }).waitFor();
+  await theoWeek.getByText('retard 30 min').waitFor();
+  await theoWeek.locator('[data-real="missing"]').getByText('Pas pointé').waitFor();
+  await theoWeek.locator('[data-extra]', { hasText: '09:00–10:00' }).getByText('Pointé hors planning').waitFor();
+  // Au bout de la ligne : 36 h 30 prévues sur 30 h, 33 h pointées, et 6 h d'absence le samedi et le dimanche fermé : 15 h à récupérer.
+  const theoTotal = boss.locator('[data-week-total="Théo"]');
+  await theoTotal.getByText('36 h 30').waitFor();
+  await theoTotal.getByText('pointé 33 h').waitFor();
+  await theoTotal.locator('[data-counter]').getByText('+15 h', { exact: true }).waitFor();
+  await theoTotal.locator('[data-counter-hint]').getByText('15 h à récupérer').waitFor();
+  await boss.getByTestId('planning-totals-note').waitFor();
+  await boss.getByTestId('planning-hours').locator('[data-hours="Théo"]').getByText(/Compteur : 0 h avant la semaine, \+15 h à la fin\./).waitFor();
+  await noOverflow(boss, 'planning et pointages');
+  await shot(boss, '13zq-planning-pointages');
+  // La semaine prochaine, vide pour Théo : le gérant ajoute un service et voit le compteur bouger.
+  const hmTxt = (m) => { const a = Math.round(Math.abs(m)); const h = Math.floor(a / 60); const r = a % 60; return h === 0 && r > 0 ? `${r} min` : r === 0 ? `${h} h` : `${h} h ${String(r).padStart(2, '0')}`; };
+  const counterTxt = (m) => (Math.abs(m) < 15 ? '0 h' : `${m > 0 ? '+' : '−'}${hmTxt(m)}`);
+  const endNext = () => Number(psql(`select public._hours_week('${theoId}', '${nextWeek}') ->> 'balance_end'`));
+  const e0 = endNext();
+  await boss.getByRole('button', { name: 'Semaine suivante' }).click();
+  await boss.getByRole('button', { name: 'Semaine suivante' }).click();
+  await theoTotal.locator('[data-counter]').getByText(counterTxt(e0), { exact: true }).waitFor();
+  if (e0 <= -15) await theoTotal.locator('[data-counter-hint]').getByText(`ajoute ${hmTxt(e0)}`).waitFor();
+  const tuesday = await boss.evaluate((w) => new Date(`${w}T12:00:00`).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' }), psql(`select '${nextWeek}'::date + 1`));
+  await boss.getByRole('button', { name: `Ajouter un service pour Théo le ${tuesday}` }).click();
+  await boss.fill('#shift-start', '11:00');
+  await boss.fill('#shift-end', '18:00');
+  await boss.fill('#shift-area', 'Salle');
+  await boss.getByRole('button', { name: 'Enregistrer' }).click();
+  await see(boss, 'Service ajouté');
+  assert.equal(endNext(), e0 + 420, 'sept heures de plus au compteur');
+  await theoTotal.locator('[data-counter]').getByText(counterTxt(e0 + 420), { exact: true }).waitFor();
+  await theoTotal.getByText(/^7 h/).waitFor();
+  await shot(boss, '13zq-planning-compteur');
+  // Théo voit ses pointages et son compteur sur sa ligne, pas ceux des autres.
+  await theo.goto(APP + '#/planning');
+  await theo.reload();
+  await theo.getByRole('button', { name: 'Semaine précédente' }).click();
+  const theoOwn = theo.locator('[data-week-total="Théo"]');
+  await theoOwn.locator('[data-counter]').getByText('+15 h', { exact: true }).waitFor();
+  await theo.locator('table.week tbody tr', { has: theo.locator('th', { hasText: 'Théo' }) }).locator('[data-real="late"]').waitFor();
+  assert.equal(await theo.locator('[data-week-total="Inès"]').count(), 0, "pas le compteur d'Inès");
+  assert.equal(await theo.locator('table.week tbody tr', { has: theo.locator('th', { hasText: 'Inès' }) }).locator('[data-real]').count(), 0, "ni ses pointages");
+  await noOverflow(theo, 'mon planning et mes pointages');
+  step("planning et pointages : chaque service passé montre ce qui a été pointé (à l'heure, en retard, pas pointé, hors planning) ; au bout de la ligne, les heures prévues et le compteur en fin de semaine, qui bouge quand le gérant ajoute un service");
+
   // 14. Le gérant désactive Théo : il perd l'accès.
   await boss.goto(APP + '#/equipe');
   await boss.locator('button.row', { hasText: 'Théo Martin' }).click();
