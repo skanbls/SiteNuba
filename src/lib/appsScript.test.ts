@@ -8,7 +8,7 @@ type Plain = string | number | Date;
 type Cell = Plain | { d: string; v: Plain };
 const isShown = (c: Cell): c is { d: string; v: Plain } => typeof c === 'object' && !(c instanceof Date);
 /** Un faux Drive : des dossiers et des fichiers en mémoire. */
-interface FakeFile { id: string; name: string; mime: string; size: number; modified: Date; data: string }
+interface FakeFile { id: string; name: string; mime: string; size: number; modified: Date; data: string; created?: Date }
 interface FakeFolder { id: string; name: string; files: FakeFile[]; folders: FakeFolder[] }
 const iter = <T,>(xs: T[]) => { let i = 0; return { hasNext: () => i < xs.length, next: () => xs[i++] }; };
 function driveApp(root: FakeFolder) {
@@ -21,6 +21,7 @@ function driveApp(root: FakeFolder) {
     all.set(x.id, x);
     return {
       getId: () => x.id, getName: () => x.name, getMimeType: () => x.mime, getSize: () => x.size, getLastUpdated: () => x.modified,
+      getDateCreated: () => x.created ?? x.modified,
       getBlob: () => ({ getBytes: () => [...Buffer.from(x.data)] }),
       getAs: (m: string) => ({ getBytes: () => [...Buffer.from(`${m}:${x.data}`)] }),
     };
@@ -543,6 +544,44 @@ describe('script Google des mercuriales', () => {
     sent.length = 0;
     gs.envoyerSiChangement();
     expect(sent).toHaveLength(0);
+  });
+
+  it('envoie les nouvelles factures d\'achat du dossier : liste des 45 derniers jours, puis les fichiers demandés', () => {
+    const now = Date.now();
+    const recent = new Date(now - 2 * 86400_000), old = new Date(now - 60 * 86400_000);
+    const ROOT: FakeFolder = { id: 'FacturesTest01', name: 'FACTURES TEST', folders: [
+      { id: 'SousDossier001', name: 'Fournisseur test', folders: [], files: [
+        { id: 'FactureSous001', name: 'Facture B.pdf', mime: 'application/pdf', size: 20, modified: recent, created: recent, data: 'pdf-b' },
+      ] },
+    ], files: [
+      { id: 'FactureTest001', name: 'Facture A.pdf', mime: 'application/pdf', size: 10, modified: recent, created: recent, data: 'pdf-a' },
+      { id: 'FactureVieille', name: 'Ancienne.pdf', mime: 'application/pdf', size: 10, modified: recent, created: old, data: 'vieux' },
+      { id: 'RaccourciTest1', name: 'Raccourci', mime: 'application/vnd.google-apps.shortcut', size: 0, modified: recent, created: recent, data: '' },
+    ] };
+    const answer = (url: string) => {
+      if (url.endsWith('/invoice_plan')) return '{"ok":true,"send":["FactureSous001"],"counts":{"waiting":2,"send":1}}';
+      if (url.endsWith('/invoice_add')) return '{"ok":true,"status":"new"}';
+      return '{"ok":true,"counts":{}}';
+    };
+    const { g, sent } = fakeGoogle({}, answer, ROOT);
+    run(buildAppsScript({ ...opts, saveursNomades: '', comptoir: '', factures: 'FacturesTest01' }), g).envoyerMaintenant();
+    expect(sent.map((x) => x.url.split('/').pop())).toEqual(['invoice_plan', 'invoice_add']);
+    const plan = sent[0].body as unknown as { p_key: string; p_files: unknown[] };
+    expect(plan.p_key).toBe('nuba_cle');
+    expect(plan.p_files).toEqual([
+      { id: 'FactureTest001', name: 'Facture A.pdf', mime: 'application/pdf', size: 10, created: recent.toISOString() },
+      { id: 'FactureSous001', name: 'Facture B.pdf', mime: 'application/pdf', size: 20, created: recent.toISOString() },
+    ]);
+    expect((sent[1].body as unknown as { p_file: unknown }).p_file).toEqual({
+      id: 'FactureSous001', name: 'Facture B.pdf', mime: 'application/pdf', created: recent.toISOString(), data: Buffer.from('pdf-b').toString('base64') });
+    expect(sent[1].headers).toEqual({ apikey: 'sb_publishable_x' });
+  });
+
+  it('une réponse refusée pour les factures est signalée, sans arrêter le reste', () => {
+    const ROOT: FakeFolder = { id: 'FacturesTest01', name: 'FACTURES TEST', folders: [], files: [] };
+    const { g } = fakeGoogle({}, '{"message":"not found"}', ROOT);
+    const gs = run(buildAppsScript({ ...opts, saveursNomades: '', comptoir: '', factures: 'FacturesTest01' }), g);
+    expect(() => gs.envoyerMaintenant()).toThrow(/Envoi vers Nuba incomplet\. factures : réponse 200/);
   });
 
   it('envoie les produits de PRIX INGREDIENTS, colonnes retrouvées par leur titre', () => {

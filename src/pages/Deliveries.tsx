@@ -5,7 +5,8 @@ import { Icon } from '../components/Icon';
 import { ProductPicker, type Picked } from '../components/ProductPicker';
 import { Field, Layout, Loading, Section, Sheet, Spinner, useToast } from '../components/ui';
 import { useDeliveries, useMercProducts, useOrders, useProducts, useSuppliers } from '../lib/data';
-import { autoState, fmtLeft, fmtQty, isNewLine, lineFlags, lineName, linesTotal, lineUnit, MERC_UNITS, plural, prodKey, resolveUnit, scanErrorText, shownUnit, unitAsk, unitPending, type Delivery, type DeliveryLine, type MercProduct } from '../lib/deliveries';
+import { autoState, fmtLeft, fmtQty, isNewLine, lineFlags, lineName, linesTotal, linkHowText, lineUnit, MERC_UNITS, plural, prodKey, resolveUnit, scanErrorText, shownUnit, stockedText, unitAsk, unitPending, type Delivery, type DeliveryLine, type MercProduct } from '../lib/deliveries';
+import { useCan } from '../lib/rights';
 import type { Product } from '../lib/types';
 import { resizePhoto } from '../lib/process';
 import { frError, supabase } from '../lib/supabase';
@@ -24,10 +25,16 @@ async function photoB64(file: Blob): Promise<{ mime: string; data: string }> {
   return { mime: small.type === 'image/png' || small.type === 'image/webp' ? small.type : 'image/jpeg', data };
 }
 
+/** Un fichier entier en base64 (sans l'en-tête data:), pour une facture en PDF. */
+function fileB64(file: Blob): Promise<string> {
+  return new Promise<string>((ok, ko) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(',')[1] ?? ''); r.onerror = ko; r.readAsDataURL(file); });
+}
+
 /**
  * Livraisons : la photo du bon, sa lecture, et la réception qui met le stock à jour. Depuis la 0041, la réception
  * se valide toute seule deux minutes après la lecture (même appli fermée) ; « Je vérifie d'abord » repasse à la main.
- * Toute l'équipe, sur l'iPad (code PIN) comme sur le téléphone.
+ * Toute l'équipe, sur l'iPad (code PIN) comme sur le téléphone. Depuis la 0046, les factures d'achat y entrent aussi
+ * (dossier des factures, ou « Ajouter une facture » avec l'accès Stocks), sans compter deux fois ce qu'un bon a apporté.
  */
 export default function Deliveries() {
   const [params, setParams] = useSearchParams();
@@ -50,7 +57,7 @@ export default function Deliveries() {
 
   return (
     <Layout title="Livraisons">
-      {orderId && !id ? <Loading /> : id ? <DeliveryView key={id} id={id} onBack={() => setParams({})} /> : <DeliveryHome onOpen={(d) => setParams({ l: d })} />}
+      {orderId && !id ? <Loading /> : id ? <DeliveryView key={id} id={id} onBack={() => setParams({})} onOpen={(d) => setParams({ l: d })} /> : <DeliveryHome onOpen={(d) => setParams({ l: d })} />}
     </Layout>
   );
 }
@@ -62,9 +69,41 @@ function DeliveryHome({ onOpen }: { onOpen: (id: string) => void }) {
   const suppliers = useSuppliers();
   const orders = useOrders();
   const list = useDeliveries();
+  const can = useCan();
   const [supplier, setSupplier] = useState('');
   const [busy, setBusy] = useState(false);
+  const [sent, setSent] = useState('');
   const expected = (orders.data ?? []).filter((o) => o.status === 'sent');
+
+  // Une facture papier ou reçue autrement (0046) : la base la lit, puis elle entre dans la liste comme un bon.
+  async function addInvoice(file: File) {
+    setBusy(true);
+    setSent('');
+    try {
+      let mime = file.type;
+      let data: string;
+      if (mime === 'application/pdf') {
+        if (file.size > 4_000_000) throw new Error('PDF trop lourd (4 Mo au plus) : saisis la facture à la main.');
+        data = await fileB64(file);
+      } else {
+        const ph = await photoB64(file);
+        mime = ph.mime;
+        data = ph.data;
+      }
+      const { data: r, error } = await supabase.rpc('invoice_upload', { p_name: file.name || 'Facture', p_mime: mime, p_data: data });
+      if (error) throw error;
+      const { status: st, error: err } = r as { status: string; error?: string };
+      setSent(st === 'duplicate' ? 'Cette facture a déjà été reçue : rien de plus.'
+        : st === 'error' ? `La facture n'a pas pu être lue : ${err ?? ''}`
+        : st === 'new' && err ? `Facture gardée, pas encore lue : ${err}`
+        : "Facture envoyée : l'appli la lit. Elle arrive dans « À finir » d'ici une à deux minutes, puis entre en stock toute seule.");
+      await qc.invalidateQueries({ queryKey: ['invoices'] });
+    } catch (e) {
+      toast(frError(e), 'bad');
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function open(order: string | null, file?: File) {
     setBusy(true);
@@ -113,6 +152,18 @@ function DeliveryHome({ onOpen }: { onOpen: (id: string) => void }) {
         </select>
       </Field>
       <button type="button" className="btn block" disabled={busy} onClick={() => void open(null)}>Saisir sans photo</button>
+      {can('stocks') && (
+        <>
+          <label className="btn block" style={{ position: 'relative' }} data-testid="invoice-add">
+            <Icon name="doc" />Ajouter une facture (PDF ou photo)
+            <input id="invoice-file" type="file" accept="application/pdf,image/*" disabled={busy}
+              style={{ position: 'absolute', inset: 0, opacity: 0, cursor: 'pointer' }}
+              onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) void addInvoice(f); }} />
+          </label>
+          {sent && <p className="note" data-invoice-sent>{sent}</p>}
+          <p className="note">Les factures reçues par e-mail arrivent toutes seules. Ce qu'un bon de livraison a déjà fait entrer ne compte pas deux fois.</p>
+        </>
+      )}
 
       {expected.length > 0 && (
         <Section title="Commandes attendues">
@@ -133,9 +184,9 @@ function DeliveryHome({ onOpen }: { onOpen: (id: string) => void }) {
             {drafts.map((d) => {
               const auto = d.auto_off === false && (d.scan_status === 'pending' || !!d.auto_after);
               return (
-                <button type="button" className="row" key={d.id} data-delivery={d.supplier_name || 'Livraison'} onClick={() => onOpen(d.id)}>
-                  <span className="grow"><span className="t">{d.supplier_name || 'Fournisseur à préciser'}</span>
-                    <span className="sub">Commencée {fmtDayLong(d.created_at)} à {fmtTime(d.created_at)}{d.scan_status === 'pending' ? ' · lecture en cours' : auto ? ' · se valide toute seule' : ''}</span></span>
+                <button type="button" className="row" key={d.id} data-delivery={d.supplier_name || 'Livraison'} data-kind={d.doc_kind ?? 'bon'} onClick={() => onOpen(d.id)}>
+                  <span className="grow"><span className="t">{d.doc_kind === 'facture' ? 'Facture · ' : ''}{d.supplier_name || 'Fournisseur à préciser'}</span>
+                    <span className="sub">{d.doc_kind === 'facture' ? 'Reçue' : 'Commencée'} {fmtDayLong(d.created_at)} à {fmtTime(d.created_at)}{d.scan_status === 'pending' ? ' · lecture en cours' : auto ? ' · se valide toute seule' : ''}</span></span>
                   <span className="end">{auto ? <span className="pill info">En cours</span> : <span className="pill warn">À valider</span>}<span className="chev"><Icon name="chev" size={18} /></span></span>
                 </button>
               );
@@ -152,9 +203,9 @@ function DeliveryHome({ onOpen }: { onOpen: (id: string) => void }) {
             const gaps = d.issues.filter((i) => i.kind !== 'new').length;
             const added = d.issues.length - gaps;
             return (
-              <button type="button" className="row" key={d.id} data-delivery={d.supplier_name || 'Livraison'} onClick={() => onOpen(d.id)}>
-                <span className="grow"><span className="t">{d.supplier_name || 'Fournisseur'}</span>
-                  <span className="sub">{d.received_at ? `${fmtDayLong(d.received_at)} à ${fmtTime(d.received_at)}` : ''}{d.bl_number ? ` · BL ${d.bl_number}` : ''}{d.auto ? " · d'après la photo" : ''}{added ? ` · ${added} nouveau${added > 1 ? 'x' : ''} produit${added > 1 ? 's' : ''}` : ''}</span></span>
+              <button type="button" className="row" key={d.id} data-delivery={d.supplier_name || 'Livraison'} data-kind={d.doc_kind ?? 'bon'} onClick={() => onOpen(d.id)}>
+                <span className="grow"><span className="t">{d.doc_kind === 'facture' ? 'Facture · ' : ''}{d.supplier_name || 'Fournisseur'}</span>
+                  <span className="sub">{d.received_at ? `${fmtDayLong(d.received_at)} à ${fmtTime(d.received_at)}` : ''}{d.bl_number ? (d.doc_kind === 'facture' ? ` · n° ${d.bl_number}` : ` · BL ${d.bl_number}`) : ''}{d.auto && d.doc_kind !== 'facture' ? " · d'après la photo" : ''}{d.invoice_id ? ' · facturé' : ''}{added ? ` · ${added} nouveau${added > 1 ? 'x' : ''} produit${added > 1 ? 's' : ''}` : ''}</span></span>
                 <span className="end">
                   {d.ok === false ? <span className="pill bad">Problème</span> : gaps > 0 ? <span className="pill warn">{gaps} écart{gaps > 1 ? 's' : ''}</span> : <span className="pill ok">Conforme</span>}
                   <span className="chev"><Icon name="chev" size={18} /></span>
@@ -169,9 +220,10 @@ function DeliveryHome({ onOpen }: { onOpen: (id: string) => void }) {
 }
 
 /* ---------- Une livraison : photos, lecture, lignes, contrôle, validation ---------- */
-function DeliveryView({ id, onBack }: { id: string; onBack: () => void }) {
+function DeliveryView({ id, onBack, onOpen }: { id: string; onBack: () => void; onOpen: (id: string) => void }) {
   const toast = useToast();
   const qc = useQueryClient();
+  const can = useCan();
   const products = useProducts();
   const merc = useMercProducts();
   const q = useQuery({
@@ -201,10 +253,11 @@ function DeliveryView({ id, onBack }: { id: string; onBack: () => void }) {
   const [busy, setBusy] = useState('');
   const [notice, setNotice] = useState('');
   const [editing, setEditing] = useState<number | 'new' | null>(null);
-  const [page, setPage] = useState<{ n: number; src: string } | null>(null);
+  const [page, setPage] = useState<{ n: number; src: string; pdf: boolean } | null>(null);
+  const [linkTo, setLinkTo] = useState('');
   const [confirmDrop, setConfirmDrop] = useState(false);
   const [fixing, setFixing] = useState<number | null>(null);
-  const stamp = d ? `${d.scan_status}|${d.lines.length}|${d.status}|${d.pages}|${d.lines.map((l) => `${l.quantity}${l.product_id}${l.skip}${l.unit}${l.unit_issue ?? ''}`).join()}` : '';
+  const stamp = d ? `${d.scan_status}|${d.lines.length}|${d.status}|${d.pages}|${d.lines.map((l) => `${l.quantity}${l.product_id}${l.skip}${l.unit}${l.unit_issue ?? ''}${l.stocked ?? ''}`).join()}|${d.invoice_id ?? ''}|${(d.bons ?? []).length}` : '';
   const wasDraft = useRef(false);
 
   // Ce que la base renvoie (lecture du bon, enregistrement) remplace la saisie tant qu'elle n'a pas été modifiée.
@@ -232,6 +285,8 @@ function DeliveryView({ id, onBack }: { id: string; onBack: () => void }) {
   if (q.isLoading) return <Loading />;
   if (q.error || !d) return <div className="list"><p className="empty err">{frError(q.error)}</p></div>;
   const draft = d.status === 'draft';
+  const bill = d.doc_kind === 'facture';
+  const doc = bill ? 'la facture' : 'le bon';
   const auto = autoState(d);
   const editable = draft && !auto;
   // Après la réception (0041) : corriger une ligne pendant 7 jours, noter le contrôle pendant 2 jours.
@@ -285,7 +340,23 @@ function DeliveryView({ id, onBack }: { id: string; onBack: () => void }) {
   async function showPage(n: number) {
     const { data } = await supabase.rpc('delivery_photo', { p_id: id, p_page: n });
     const p = data as { mime: string; data: string } | null;
-    if (p) setPage({ n, src: `data:${p.mime};base64,${p.data}` });
+    if (!p) return;
+    if (p.mime !== 'application/pdf') return setPage({ n, src: `data:${p.mime};base64,${p.data}`, pdf: false });
+    // Une facture en PDF (0046) : ouverte depuis un fichier en mémoire, que l'iPhone sait afficher.
+    const bytes = Uint8Array.from(atob(p.data), (c) => c.charCodeAt(0));
+    setPage({ n, src: URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' })), pdf: true });
+  }
+
+  // Relier ou détacher un bon et une facture (0046, accès Stocks) : le stock suit.
+  async function link(bon: string, invoice: string | null) {
+    setBusy('link');
+    const { error } = await supabase.rpc('delivery_link', { p_bon: bon, p_invoice: invoice });
+    setBusy('');
+    if (error) return toast(frError(error), 'bad');
+    setLinkTo('');
+    await qc.invalidateQueries({ queryKey: ['products'] });
+    await refresh();
+    toast(invoice ? 'Bon relié à la facture : le stock ne compte plus deux fois' : 'Bon détaché de la facture, stock mis à jour');
   }
 
   async function removePage(n: number) {
@@ -328,7 +399,7 @@ function DeliveryView({ id, onBack }: { id: string; onBack: () => void }) {
     await qc.invalidateQueries({ queryKey: ['tasks'] });
     await qc.invalidateQueries({ queryKey: ['merc'] });   // nouveaux produits de la mercuriale (0042)
     await refresh();
-    toast('Livraison réceptionnée, stock mis à jour');
+    toast(bill ? 'Facture entrée en stock' : 'Livraison réceptionnée, stock mis à jour');
   }
 
   // Réception automatique : « Valider maintenant » (force), ou la fin du compte à rebours.
@@ -397,14 +468,19 @@ function DeliveryView({ id, onBack }: { id: string; onBack: () => void }) {
   return (
     <div className="form delivery" data-status={d.status}>
       <button type="button" className="link" style={{ alignSelf: 'flex-start' }} onClick={onBack}>Toutes les livraisons</button>
-      <p className="lead">{d.supplier_name || 'Livraison'}{d.order_id ? ' · commande de l\'appli' : ''}</p>
-      {!draft && (
+      <p className="lead" data-kind={d.doc_kind ?? 'bon'}>{bill ? 'Facture · ' : ''}{d.supplier_name || 'Livraison'}{d.order_id ? ' · commande de l\'appli' : ''}</p>
+      {!draft && (bill ? (
+        <p className="note" data-done>
+          <span className="pill ok">Entrée en stock</span>{' '}
+          {d.auto ? "toute seule, d'après la facture" : `par ${d.received_by_name ?? "l'équipe"}`}{d.received_at ? `, ${fmtDayLong(d.received_at)} à ${fmtTime(d.received_at)}` : ''}.
+        </p>
+      ) : (
         <p className="note" data-done>
           {d.ok === false ? <span className="pill bad">Problème signalé</span> : <span className="pill ok">Réceptionnée</span>}{' '}
           {d.auto ? "toute seule, d'après la photo de " : 'par '}{d.received_by_name ?? "l'équipe"}{d.received_at ? `, ${fmtDayLong(d.received_at)} à ${fmtTime(d.received_at)}` : ''}{d.temp !== null ? ` · ${str(d.temp)} °C` : ''}.
           {d.note ? ` ${d.note}` : ''}
         </p>
-      )}
+      ))}
       {auto === 'armed' && <AutoPanel d={d} fetchedAt={q.dataUpdatedAt} busy={!!busy} onFinish={(force) => void finish(force)} onHold={() => void hold()} />}
       {draft && !auto && d.auto_error && (
         <p className="err" data-auto="error">La réception ne s'est pas faite toute seule : {d.auto_error} Vérifie les lignes, puis touche « Valider la réception ».</p>
@@ -414,18 +490,22 @@ function DeliveryView({ id, onBack }: { id: string; onBack: () => void }) {
           {d.issues.map((i, k) => (
             <div className="row" key={k} data-issue={i.kind}>
               <span className="drive-ico"><Icon name={i.kind === 'new' ? 'plus' : 'alert'} size={18} /></span>
-              <span className="grow"><span className="t">{i.product || 'Bon de livraison'}</span><span className="sub">{i.text}</span></span>
+              <span className="grow"><span className="t">{i.product || (bill ? 'Facture' : 'Bon de livraison')}</span><span className="sub">{i.text}</span></span>
             </div>
           ))}
         </div>
       )}
 
-      <Section title="1. Le bon de livraison">
+      {!draft && (bill || d.invoice || (d.link_options ?? []).length > 0) && (
+        <LinkPanel d={d} bill={bill} canLink={can('stocks')} busy={!!busy} linkTo={linkTo} setLinkTo={setLinkTo} onLink={(b, i) => void link(b, i)} onOpen={onOpen} />
+      )}
+
+      <Section title={bill ? '1. La facture' : '1. Le bon de livraison'}>
         <div className="acts" style={{ alignItems: 'center' }}>
           {Array.from({ length: d.pages }, (_, k) => (
-            <button type="button" className="btn sm" key={k} onClick={() => void showPage(k + 1)}><Icon name="doc" size={16} />Page {k + 1}</button>
+            <button type="button" className="btn sm" key={k} onClick={() => void showPage(k + 1)}><Icon name="doc" size={16} />{bill && d.pages === 1 ? 'Voir la facture' : `Page ${k + 1}`}</button>
           ))}
-          {draft && (
+          {draft && !bill && (
             <label className="btn sm" style={{ position: 'relative' }}>
               {busy === 'photo' ? <Spinner /> : <><Icon name="cam" size={16} />{d.pages ? 'Ajouter une page' : 'Photographier le bon'}</>}
               <input id="bl-page" type="file" accept="image/*" capture="environment" disabled={!!busy} onChange={(e) => void addPhoto(e)}
@@ -436,31 +516,31 @@ function DeliveryView({ id, onBack }: { id: string; onBack: () => void }) {
           )}
         </div>
         {d.scan_status === 'pending' && (
-          <p className="note" data-scan="pending"><Spinner /> Lecture du bon en cours… (de 10 à 40 secondes){auto === 'reading' ? ". Tu peux fermer l'appli : la réception se fera toute seule." : ''}</p>
+          <p className="note" data-scan="pending"><Spinner /> Lecture {bill ? 'de la facture' : 'du bon'} en cours… (de 10 à 40 secondes){auto === 'reading' ? ". Tu peux fermer l'appli : la réception se fera toute seule." : ''}</p>
         )}
         {auto === 'reading' && (
           <button type="button" className="link" style={{ alignSelf: 'flex-start' }} disabled={!!busy} onClick={() => void hold()}>Je préfère vérifier moi-même avant de valider</button>
         )}
         {d.scan_status === 'error' && <p className="err" data-scan="error">{scanErrorText(d.scan_error)}</p>}
-        {d.scan_status === 'done' && <p className="note" data-scan="done">{editable ? 'Bon lu : vérifie chaque ligne avant de valider.' : 'Bon lu.'}{d.scan_note ? ` Remarque : ${d.scan_note}` : ''}</p>}
+        {d.scan_status === 'done' && <p className="note" data-scan="done">{bill ? 'Facture lue' : 'Bon lu'}{editable ? ' : vérifie chaque ligne avant de valider.' : '.'}{d.scan_note ? ` Remarque : ${d.scan_note}` : ''}</p>}
         {notice && <p className="note" data-scan="unavailable">{notice}</p>}
         {!notice && draft && d.pages > 0 && d.scan_status === 'none' && <p className="note">Le bon n'a pas encore été lu : touche « Lire le bon », ou ajoute les produits livrés à la main.</p>}
         {editable && d.pages > 0 && d.scan_status !== 'pending' && (
           <button type="button" className="btn sm" style={{ alignSelf: 'flex-start' }} disabled={!!busy} onClick={() => void scan()}>
-            {busy === 'scan' ? <Spinner /> : d.scan_status === 'none' ? 'Lire le bon' : 'Relire le bon'}
+            {busy === 'scan' ? <Spinner /> : `${d.scan_status === 'none' ? 'Lire' : 'Relire'} ${doc}`}
           </button>
         )}
         <div className="two">
-          <Field label="N° du bon"><input className="in" id="bl-number" value={meta.bl_number} readOnly={!editable} onChange={(e) => { setDirty(true); setMeta((m) => ({ ...m, bl_number: e.target.value })); }} /></Field>
-          <Field label="Date du bon"><input className="in" id="bl-date" type="date" value={meta.bl_date} readOnly={!editable} onChange={(e) => { setDirty(true); setMeta((m) => ({ ...m, bl_date: e.target.value })); }} /></Field>
+          <Field label={bill ? 'N° de la facture' : 'N° du bon'}><input className="in" id="bl-number" value={meta.bl_number} readOnly={!editable} onChange={(e) => { setDirty(true); setMeta((m) => ({ ...m, bl_number: e.target.value })); }} /></Field>
+          <Field label={bill ? 'Date de la facture' : 'Date du bon'}><input className="in" id="bl-date" type="date" value={meta.bl_date} readOnly={!editable} onChange={(e) => { setDirty(true); setMeta((m) => ({ ...m, bl_date: e.target.value })); }} /></Field>
         </div>
-        <Field label="Total HT du bon" hint={`Total des lignes : ${euro(total)}`}>
+        <Field label={bill ? 'Total HT de la facture' : 'Total HT du bon'} hint={`Total des lignes : ${euro(total)}`}>
           <input className="in num" id="bl-total" inputMode="decimal" value={meta.bl_total_ht} readOnly={!editable} onChange={(e) => { setDirty(true); setMeta((m) => ({ ...m, bl_total_ht: e.target.value })); }} />
         </Field>
-        {blTotal !== null && !Number.isNaN(blTotal) && total > 0 && Math.abs(blTotal - total) > 1 && <p className="note" data-total-gap><span className="pill warn">Total</span> Le total du bon ne correspond pas aux lignes : une ligne manque ou une quantité est fausse.</p>}
+        {blTotal !== null && !Number.isNaN(blTotal) && total > 0 && Math.abs(blTotal - total) > 1 && <p className="note" data-total-gap><span className="pill warn">Total</span> Le total {bill ? 'de la facture' : 'du bon'} ne correspond pas aux lignes : une ligne manque ou une quantité est fausse.</p>}
       </Section>
 
-      <Section title={`2. Ce qui est livré (${lines.length})`}>
+      <Section title={`2. ${bill ? 'Ce qui est facturé' : 'Ce qui est livré'} (${lines.length})`}>
         <div className="list" data-testid="delivery-lines">
           {lines.length === 0 && <p className="empty">{d.pages ? 'Aucune ligne pour l\'instant.' : 'Photographie le bon, ou ajoute les produits livrés.'}</p>}
           {lines.map((l, i) => {
@@ -469,6 +549,9 @@ function DeliveryView({ id, onBack }: { id: string; onBack: () => void }) {
             // 0044 : le prix comparé est le dernier payé (sinon la mercuriale), donné par la base pour chaque ligne.
             const ref = l.ref_price ?? (p?.last_price || p?.unit_price || null);
             const flags = lineFlags(l, today, ref, !!d.order_id, !!auto);
+            // Une facture validée : ce que la ligne a fait entrer, quand un bon en avait déjà apporté une partie (0046).
+            const st = bill && !draft ? stockedText(l) : null;
+            if (st) flags.push(st);
             return (
               <div className="row wrap" key={i} data-line={name || l.label}>
                 <div className="grow">
@@ -476,7 +559,7 @@ function DeliveryView({ id, onBack }: { id: string; onBack: () => void }) {
                   <span className="sub">{[l.label && name && l.label.toLowerCase() !== name.toLowerCase() ? `Sur le bon : ${l.label}` : !name && editable ? l.label : '',
                     isNewLine(l) && l.new_category ? l.new_category : '',
                     l.unit_price !== null ? `${euro(l.unit_price)} HT${ref && flags.some((f) => f.text.startsWith('Prix')) ? ` (${l.ref_from === 'bon' ? 'dernier bon' : l.ref_from === 'fiche' ? 'fiche' : 'mercuriale'} : ${euro(ref)})` : ''}` : '', l.lot ? `lot ${l.lot}` : '', l.merc_key && !l.product_id ? 'sera suivi en stock' : ''].filter(Boolean).join(' · ')}</span>
-                  {flags.length > 0 && <span className="sub" style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 4 }}>{flags.map((f) => <span key={f.text} className={`pill ${f.tone}`}>{f.text}</span>)}</span>}
+                  {flags.length > 0 && <span className="sub" style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 4 }}>{flags.map((f) => <span key={f.text} className={`pill ${f.tone}`} data-flag={f.text}>{f.text}</span>)}</span>}
                   {unitPending(l) && <span className="sub" data-unit-issue>{l.unit_issue}</span>}
                 </div>
                 <div className="end">
@@ -507,7 +590,7 @@ function DeliveryView({ id, onBack }: { id: string; onBack: () => void }) {
         {draft && newOnes > 0 && <p className="note" data-new-products={newOnes}><span className="pill info">{newOnes}</span> nouveau{newOnes > 1 ? 'x' : ''} produit{newOnes > 1 ? 's' : ''} : à la validation, {newOnes > 1 ? 'ils entrent' : 'il entre'} en stock et dans la mercuriale (en bas de Saveurs Nomades, avec le prix du bon). Le gérant remplit les allergènes.</p>}
       </Section>
 
-      {reportable && (
+      {reportable && !bill && (
         <Section title="Le contrôle">
           <div className="two">
             <Field label="Marchandise conforme ?">
@@ -529,7 +612,24 @@ function DeliveryView({ id, onBack }: { id: string; onBack: () => void }) {
         </Section>
       )}
 
-      {editable && (
+      {editable && bill && (
+        <Section title="3. Entrer en stock">
+          {err && <p className="err" role="alert">{err}</p>}
+          <div className="acts">
+            <button type="button" className="btn" disabled={!!busy} onClick={() => void save()}>Enregistrer</button>
+            <button type="button" className="btn pri" disabled={!!busy || d.scan_status === 'pending'} onClick={() => void validate()}>{busy === 'validate' ? <Spinner /> : 'Entrer en stock'}</button>
+          </div>
+          <p className="note">À la validation, la facture est reliée à ses bons de livraison : le stock n'augmente que de ce que les bons n'ont pas déjà fait entrer.</p>
+          {confirmDrop ? (
+            <div className="acts">
+              <button type="button" className="btn" onClick={() => setConfirmDrop(false)}>Garder</button>
+              <button type="button" className="btn no" onClick={() => void drop()}>Retirer cette facture</button>
+            </div>
+          ) : <button type="button" className="link" style={{ alignSelf: 'flex-start' }} onClick={() => setConfirmDrop(true)}>Retirer (pas des marchandises, ou déjà comptée)</button>}
+        </Section>
+      )}
+
+      {editable && !bill && (
         <Section title="3. Le contrôle">
           <div className="two">
             <Field label="Marchandise conforme ?">
@@ -571,12 +671,66 @@ function DeliveryView({ id, onBack }: { id: string; onBack: () => void }) {
               onRemove={() => { setDirty(true); setLines((a) => a.filter((_, j) => j !== editing)); setEditing(null); }} onClose={() => setEditing(null)} />
       )}
       {page && (
-        <Sheet title={`Bon de livraison · page ${page.n}`} onClose={() => setPage(null)}>
-          <img className="poster" src={page.src} alt={`Bon de livraison, page ${page.n}`} />
-          {editable && <button type="button" className="btn no block" onClick={() => void removePage(page.n)}>Retirer cette page</button>}
+        <Sheet title={page.pdf ? 'Facture' : `${bill ? 'Facture' : 'Bon de livraison'} · page ${page.n}`} onClose={() => { if (page.pdf) URL.revokeObjectURL(page.src); setPage(null); }}>
+          {page.pdf ? (
+            <>
+              <iframe className="pdf" src={page.src} title="Facture" />
+              <a className="btn block" href={page.src} target="_blank" rel="noopener">Ouvrir le PDF</a>
+            </>
+          ) : <img className="poster" src={page.src} alt={`${bill ? 'Facture' : 'Bon de livraison'}, page ${page.n}`} />}
+          {editable && !bill && <button type="button" className="btn no block" onClick={() => void removePage(page.n)}>Retirer cette page</button>}
         </Sheet>
       )}
     </div>
+  );
+}
+
+/* ---------- Une facture et ses bons de livraison (0046) ---------- */
+function LinkPanel({ d, bill, canLink, busy, linkTo, setLinkTo, onLink, onOpen }: {
+  d: Delivery; bill: boolean; canLink: boolean; busy: boolean; linkTo: string; setLinkTo: (v: string) => void;
+  onLink: (bon: string, invoice: string | null) => void; onOpen: (id: string) => void;
+}) {
+  const options = d.link_options ?? [];
+  const label = (x: { bl_number: string; bl_date: string | null }, word: string) => `${word}${x.bl_number ? ` n° ${x.bl_number}` : ''}${x.bl_date ? ` du ${fmtDate(x.bl_date)}` : ''}`;
+  return (
+    <Section title={bill ? 'Les bons de livraison de cette facture' : 'La facture'}>
+      <div className="list" data-testid="delivery-links">
+        {bill && (d.bons ?? []).length === 0 && <p className="empty">Aucun bon de livraison relié : tout ce qui est sur la facture est entré en stock.</p>}
+        {bill && (d.bons ?? []).map((b) => (
+          <div className="row" key={b.id} data-bon={b.bl_number || b.id}>
+            <button type="button" className="grow link-row" onClick={() => onOpen(b.id)}>
+              <span className="t">{label(b, 'Bon')}</span>
+              <span className="sub">{[linkHowText(b.link_how), b.received_at ? `reçu ${fmtDayLong(b.received_at)}` : ''].filter(Boolean).join(' · ')}</span>
+            </button>
+            {canLink && <span className="end"><button type="button" className="btn sm" disabled={busy} onClick={() => onLink(b.id, null)}>Retirer</button></span>}
+          </div>
+        ))}
+        {!bill && d.invoice && (
+          <div className="row" data-invoice={d.invoice.bl_number || d.invoice.id}>
+            <button type="button" className="grow link-row" onClick={() => onOpen(d.invoice!.id)}>
+              <span className="t">{label(d.invoice, 'Facture')}</span>
+              <span className="sub">{[linkHowText(d.link_how), 'ce bon ne compte pas deux fois'].filter(Boolean).join(' · ')}</span>
+            </button>
+            {canLink && <span className="end"><button type="button" className="btn sm" disabled={busy} onClick={() => onLink(d.id, null)}>Détacher</button></span>}
+          </div>
+        )}
+        {!bill && !d.invoice && <p className="empty">Pas encore de facture reliée.</p>}
+      </div>
+      {canLink && options.length > 0 && (bill || !d.invoice) && (
+        <div className="acts" style={{ alignItems: 'flex-end' }}>
+          <Field label={bill ? 'Relier un autre bon' : 'Relier à une facture'}>
+            <select className="in" id="link-to" value={linkTo} onChange={(e) => setLinkTo(e.target.value)}>
+              <option value="">Choisir…</option>
+              {options.map((o) => <option key={o.id} value={o.id}>{label(o, bill ? 'Bon' : 'Facture')}</option>)}
+            </select>
+          </Field>
+          <button type="button" className="btn" disabled={busy || !linkTo} onClick={() => (bill ? onLink(linkTo, d.id) : onLink(d.id, linkTo))}>Relier</button>
+        </div>
+      )}
+      <p className="note">{bill
+        ? "Ce qu'un bon a déjà fait entrer ne compte pas deux fois : la facture n'ajoute que le reste. Un bon oublié ? Relie-le ici."
+        : 'Relié à sa facture, ce bon ne compte pas deux fois : la facture n\'ajoute que ce que le bon n\'a pas apporté.'}</p>
+    </Section>
   );
 }
 

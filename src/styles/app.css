@@ -122,6 +122,9 @@ a.row:hover, button.row:hover { background: var(--sunken); }
 button.row { width: 100%; background: none; border: 0; text-align: left; cursor: pointer; }
 .row + button.row, .row + a.row { border-top: 1px solid var(--line); }
 .row .end { margin-left: auto; display: flex; gap: 8px; align-items: center; flex: none; }
+/* Une partie de ligne qui s'ouvre (le reste porte ses propres boutons). */
+.link-row { display: flex; flex-direction: column; min-width: 0; padding: 0; background: none; border: 0; text-align: left; color: inherit; font: inherit; cursor: pointer; }
+.link-row .t { text-decoration: underline; text-underline-offset: 3px; }
 .ic { flex: none; }
 .chev { color: var(--ink-3); }
 .empty { padding: 18px 14px; color: var(--ink-2); font-size: 14px; }
@@ -289,6 +292,7 @@ button.stat .k { text-decoration: underline; text-underline-offset: 2px; }
 .k-soiree { --c: var(--cat-e); }
 /* Affiche d'un événement : vignette dans la liste, grande dans la fiche */
 .poster-thumb { width: 48px; height: 64px; flex: none; border-radius: 8px; object-fit: cover; background: var(--surface-2, var(--line)); border: 1px solid var(--line); }
+iframe.pdf { display: block; width: 100%; height: 65dvh; border: 1px solid var(--line); border-radius: var(--r-lg, 14px); background: #fff; }
 .poster { display: block; width: 100%; max-height: 70dvh; object-fit: contain; border-radius: var(--r-lg, 14px); background: var(--surface-2, var(--line)); border: 1px solid var(--line); }
 @media print { .poster { max-height: 120mm; } }
 .stats.four { grid-template-columns: repeat(4, 1fr); }

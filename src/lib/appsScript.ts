@@ -22,6 +22,9 @@
  * Une seule écriture dans les mercuriales (0042, choix du gérant) : les nouveaux produits lus sur les bons de
  * livraison sont ajoutés en bas de PRIX INGREDIENTS de Saveurs Nomades (catégorie, ingrédient, unité, poids d'une
  * pièce), avec leur prix dans HISTORIQUE PRIX. Aucune ligne existante n'est changée, aucune formule touchée.
+ *
+ * Dans le dossier Drive des factures d'achat (0046) : les fichiers arrivés ces 45 derniers jours (sous-dossiers compris)
+ * sont annoncés à la base, qui dit lesquels envoyer (six en attente de lecture au plus) ; chacun part ensuite en base64.
  */
 
 /**
@@ -63,6 +66,8 @@ export interface ScriptOptions {
   site?: string;
   /** Dossier Drive des salariés (identifiant du dossier), ou chaîne vide. */
   documents?: string;
+  /** Dossier Drive des factures d'achat (identifiant du dossier), ou chaîne vide. */
+  factures?: string;
   /** Date affichée en tête du script. */
   date: string;
 }
@@ -82,7 +87,10 @@ export function buildAppsScript(o: ScriptOptions): string {
     adresseDocuments: `${o.url.replace(/\/$/, '')}/rest/v1/rpc/drive_plan`,
     adresseDocumentsFaits: `${o.url.replace(/\/$/, '')}/rest/v1/rpc/drive_done`,
     adresseStockage: `${o.url.replace(/\/$/, '')}/storage/v1/object/staff-docs/`,
+    adresseFacturesPlan: `${o.url.replace(/\/$/, '')}/rest/v1/rpc/invoice_plan`,
+    adresseFacturesAjout: `${o.url.replace(/\/$/, '')}/rest/v1/rpc/invoice_add`,
     dossierSalaries: o.documents ?? '',
+    dossierFactures: o.factures ?? '',
     clePublique: o.publicKey,
     cleSynchro: o.syncKey,
     mercuriales: { saveurs_nomades: o.saveursNomades, comptoir: o.comptoir, nuba: o.nuba ?? '', tableau: o.tableau ?? '', site: o.site ?? '' },
@@ -92,14 +100,15 @@ export function buildAppsScript(o: ScriptOptions): string {
  * le tableau de bord financier, le contenu du site (programmation, exposition) et une copie
  * du dossier Drive des salariés vers l'appli ; recopie les ventes de chaque jour (Zelty)
  * dans l'onglet « Ventes du jour » du tableau de bord ; ajoute en bas de la mercuriale Saveurs Nomades
- * les nouveaux produits lus sur les bons de livraison (PRIX INGREDIENTS et HISTORIQUE PRIX).
+ * les nouveaux produits lus sur les bons de livraison (PRIX INGREDIENTS et HISTORIQUE PRIX) ;
+ * envoie les nouvelles factures du dossier des factures d'achat, qui mettent le stock à jour.
  * Généré par l'appli (Administration, Mercuriales) le ${o.date}.
  *
  * Mise en route, une seule fois :
  *   1. Enregistre ce projet (icône disquette).
  *   2. En haut, choisis la fonction « installer », puis clique sur Exécuter.
- *   3. Google demande d'autoriser l'accès à tes feuilles, à ton Drive (lecture du dossier des salariés)
- *      et aux services externes : accepte.
+ *   3. Google demande d'autoriser l'accès à tes feuilles, à ton Drive (lecture du dossier des salariés
+ *      et de celui des factures) et aux services externes : accepte.
  * Ensuite, toutes les 10 minutes, ce qui a changé dans les mercuriales part tout seul vers l'appli.
  * Pour forcer un envoi tout de suite : fonction « envoyerMaintenant ».
  *
@@ -197,6 +206,10 @@ function nubaEnvoyer_(force) {
   if (NUBA.mercuriales.tableau) {
     try { nubaPlanningEnvoyer_(props, force); } catch (e) { erreurs.push('planning : ' + (e && e.message ? e.message : e)); }
   }
+  // Les nouvelles factures d'achat : la base les lit et met le stock à jour.
+  if (NUBA.dossierFactures) {
+    try { nubaFacturesEnvoyer_(debut, erreurs); } catch (e) { erreurs.push('factures : ' + (e && e.message ? e.message : e)); }
+  }
   // La copie du dossier des salariés, en dernier : elle s'arrête d'elle-même avant la limite de temps de Google.
   if (NUBA.dossierSalaries) {
     try { nubaDocumentsEnvoyer_(props, force, debut, erreurs); } catch (e) { erreurs.push('documents : ' + (e && e.message ? e.message : e)); }
@@ -221,7 +234,7 @@ function nubaRaison_(res, code, corps, marque) {
   if (res && res.error === 'payload') return 'contenu illisible (onglet renommé ou vidé ?).';
   if (res && res.error === 'empty') return "le dossier des salariés paraît vide : rien n'a été retiré. Vérifie son lien dans l'appli.";
   if (res && res.error === 'db') return 'refusé par la base : ' + res.message;
-  if (code === 404) return "l'appli attend la mise à jour " + ({ nuba: '0017', tableau: '0019', site: '0024', caisse: '0026', planning: '0027', documents: '0028', produits: '0029', ventes: '0035', ajouts: '0042' }[marque] || '0011') + ' de sa base.';
+  if (code === 404) return "l'appli attend la mise à jour " + ({ nuba: '0017', tableau: '0019', site: '0024', caisse: '0026', planning: '0027', documents: '0028', produits: '0029', ventes: '0035', ajouts: '0042', factures: '0046' }[marque] || '0011') + ' de sa base.';
   return 'réponse ' + code + ' : ' + String(corps).slice(0, 200);
 }
 
@@ -1045,6 +1058,51 @@ function nubaRetirer_(noms, erreurs) {
     var code = rep.getResponseCode();
     if (code !== 200 && code !== 404 && !/not.?found/i.test(rep.getContentText())) erreurs.push('documents : retrait refusé (' + code + ') pour ' + nom);
   });
+}
+
+// ---------- Factures d'achat : les nouveaux fichiers du dossier partent vers l'appli ----------
+// Seulement ceux arrivés ces 45 derniers jours ; la base ignore ceux qu'elle connaît déjà et ceux d'avant sa mise en route.
+var NUBA_FACTURES_JOURS = 45;
+
+function nubaFacturesListe_(racine) {
+  var depuis = Date.now() - NUBA_FACTURES_JOURS * 86400 * 1000;
+  var files = [];
+  function parcourir(dossier, profondeur) {
+    var fi = dossier.getFiles();
+    while (fi.hasNext()) {
+      var f = fi.next();
+      var cree = f.getDateCreated();
+      if (!cree || cree.getTime() < depuis) continue;
+      var mime = String(f.getMimeType() || '');
+      if (mime.indexOf('application/vnd.google-apps.') === 0) continue;   // documents Google, raccourcis : pas des factures reçues
+      files.push({ id: f.getId(), name: String(f.getName() || ''), mime: mime, size: f.getSize() || 0, created: cree.toISOString() });
+    }
+    if (profondeur >= 3) return;
+    var di = dossier.getFolders();
+    while (di.hasNext()) parcourir(di.next(), profondeur + 1);
+  }
+  parcourir(racine, 0);
+  return files;
+}
+
+function nubaFacturesEnvoyer_(debut, erreurs) {
+  var liste = nubaFacturesListe_(DriveApp.getFolderById(NUBA.dossierFactures));
+  var plan = nubaAppel_(NUBA.adresseFacturesPlan, { p_key: NUBA.cleSynchro, p_files: liste }, 'factures');
+  var envoyees = 0;
+  (plan.send || []).forEach(function (id) {
+    if (Date.now() - debut > NUBA_DUREE_MAX) return;
+    try {
+      var f = DriveApp.getFileById(id);
+      nubaAppel_(NUBA.adresseFacturesAjout, { p_key: NUBA.cleSynchro, p_file: {
+        id: id, name: f.getName(), mime: f.getMimeType(), created: f.getDateCreated().toISOString(),
+        data: Utilities.base64Encode(f.getBlob().getBytes())
+      } }, 'factures');
+      envoyees++;
+    } catch (e) {
+      erreurs.push('factures : ' + (e && e.message ? e.message : e));
+    }
+  });
+  console.log("Nuba, factures d'achat : " + envoyees + ' envoyée(s) sur ' + ((plan.counts && plan.counts.waiting) || 0) + ' nouvelle(s).');
 }
 
 function nubaDocumentsEnvoyer_(props, force, debut, erreurs) {

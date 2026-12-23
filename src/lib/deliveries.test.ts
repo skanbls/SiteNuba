@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { additionState, autoState, fmtLeft, isFee, isNewLine, isPackUnit, lineFlags, lineName, linesTotal, packText, plural, prodKey, resolveUnit, scanErrorText, searchProducts, shownUnit, unitAsk, unitPending, type DeliveryLine } from './deliveries';
+import { additionState, autoState, invoiceState, linkHowText, stockedText, fmtLeft, isFee, isNewLine, isPackUnit, lineFlags, lineName, linesTotal, packText, plural, prodKey, resolveUnit, scanErrorText, searchProducts, shownUnit, unitAsk, unitPending, type DeliveryLine } from './deliveries';
 
 const line = (o: Partial<DeliveryLine>): DeliveryLine => ({ label: '', product_id: 'p1', merc_key: null, quantity: 1, unit: '', unit_price: null, lot: '', use_by: null, ordered: null, skip: false, source: 'scan', ...o });
 
@@ -124,5 +124,30 @@ describe('réception des livraisons', () => {
     expect(lineFlags(line({ product_unit: 'kg', unit: 'carton', unit_price: 12.5, unit_ok: true }), '2026-11-25', 0.79, false)).toEqual([]);
     expect(unitPending({ ...colis, skip: true })).toBe(false);
     expect(unitPending({ ...colis, unit_issue: '' })).toBe(false);
+  });
+});
+
+describe('factures d\'achat (0046)', () => {
+  const base: DeliveryLine = { label: 'FARINE', product_id: 'p1', merc_key: null, quantity: 10, unit: 'kg', unit_price: 1, lot: '', use_by: null, ordered: null, skip: false, source: 'scan', product_unit: 'kg' };
+  it('dit ce que la ligne d\'une facture a fait entrer', () => {
+    expect(stockedText({ ...base, stocked: 0 })).toEqual({ tone: 'info', text: 'Déjà reçu avec le bon' });
+    expect(stockedText({ ...base, stocked: 2.5 })).toEqual({ tone: 'info', text: '2,5 kg en plus du bon' });
+    expect(stockedText({ ...base, stocked: 10 })).toBeNull();
+    expect(stockedText({ ...base, stocked: null })).toBeNull();
+    expect(stockedText({ ...base, stocked: 0, skip: true })).toBeNull();
+  });
+  it('explique le lien entre une facture et un bon', () => {
+    expect(linkHowText('reference')).toBe('cité sur la facture');
+    expect(linkHowText('main')).toBe('relié à la main');
+    expect(linkHowText('aucune')).toBe('');
+    expect(linkHowText(undefined)).toBe('');
+  });
+  it('dit où en est une facture reçue', () => {
+    const f = { error: '', note: '', delivery_id: null };
+    expect(invoiceState({ ...f, status: 'new' }).text).toBe('En attente de lecture');
+    expect(invoiceState({ ...f, status: 'new', error: 'Plafond atteint' }).text).toBe('En attente : Plafond atteint');
+    expect(invoiceState({ ...f, status: 'goods', delivery_id: 'd1' })).toEqual({ tone: 'ok', text: 'Dans Livraisons' });
+    expect(invoiceState({ ...f, status: 'other', note: 'Pas des marchandises suivies en stock.' }).text).toBe('Pas des marchandises suivies en stock.');
+    expect(invoiceState({ ...f, status: 'error', error: 'Clé refusée' })).toEqual({ tone: 'bad', text: 'Clé refusée' });
   });
 });

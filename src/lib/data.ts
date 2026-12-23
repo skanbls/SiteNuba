@@ -4,7 +4,7 @@ import type { MenuCost, MenuItem, MenuLine, MenuLineCost } from './carte';
 import type { Tabs } from './dashboard';
 import type { DeliverySettings } from './delivery';
 import type { DriveFile } from './driveTree';
-import type { Delivery, MercProduct } from './deliveries';
+import type { Delivery, InvoiceList, MercProduct } from './deliveries';
 import { supabase } from './supabase';
 import type { MercProcess } from './process';
 import type { EventNeed, MenuLineIn, Outlook, StockLink, StockMove } from './stockOut';
@@ -598,20 +598,35 @@ export function useMercProducts(enabled = true) {
 }
 /** Les livraisons, les plus récentes d'abord (migration 0029 ; réception automatique, 0041). */
 export type DeliveryRow = Pick<Delivery, 'id' | 'supplier_name' | 'status' | 'bl_number' | 'created_at' | 'received_at' | 'issues' | 'scan_status' | 'ok' | 'order_id'>
-  & { auto?: boolean; auto_after?: string | null; auto_off?: boolean };
+  & { auto?: boolean; auto_after?: string | null; auto_off?: boolean; doc_kind?: 'bon' | 'facture'; invoice_id?: string | null };
 export function useDeliveries() {
   return useQuery({
     queryKey: ['deliveries'],
     queryFn: async () => {
       const cols = 'id, supplier_name, status, bl_number, created_at, received_at, issues, scan_status, ok, order_id';
       const list = (c: string) => supabase.from('deliveries').select(c).order('created_at', { ascending: false }).limit(40);
-      let r = await list(`${cols}, auto, auto_after, auto_off`);
-      // La base n'a pas encore la 0041 : la liste reste lisible sans la réception automatique.
+      let r = await list(`${cols}, auto, auto_after, auto_off, doc_kind, invoice_id`);
+      // La base n'a pas encore la 0046 (factures), ni la 0041 : la liste reste lisible sans elles.
+      if (r.error) r = await list(`${cols}, auto, auto_after, auto_off`);
       if (r.error) r = await list(cols);
       if (r.error) return null;
       return r.data as unknown as DeliveryRow[];
     },
     refetchInterval: 60_000,
+  });
+}
+
+/** Les factures d'achat reçues (0046) : toutes pour le gérant, les siennes pour un responsable des stocks. Null avant la mise à jour. */
+export function useInvoiceFiles(enabled = true) {
+  return useQuery({
+    queryKey: ['invoices'],
+    enabled,
+    queryFn: async () => {
+      const { data, error } = await supabase.rpc('invoice_files_list');
+      if (error) return null;
+      return data as InvoiceList;
+    },
+    refetchInterval: (q) => ((q.state.data as InvoiceList | null | undefined)?.files.some((f) => f.status === 'new' || f.status === 'reading') ? 20_000 : false),
   });
 }
 

@@ -2067,6 +2067,71 @@ async function main() {
   psqlLiv("delete from public.merc_orders where brand = 'comptoir' and position = 99");
   step("sorties automatiques : la commande Mijote d'hier sort du stock, la semaine à venir compte dans Commandes, le menu d'une prestation dit ce qu'il sortira");
 
+  // 13 decies sexies. Factures d'achat (0046) : la facture d'un bon déjà reçu n'ajoute que ce que le bon n'a pas apporté.
+  psqlLiv("update public.invoice_settings set start_on = '2026-11-01' where id");
+  psqlLiv("insert into vault.decrypted_secrets (name, decrypted_secret) values ('anthropic_api_key', 'cle-de-test') on conflict (name) do update set decrypted_secret = excluded.decrypted_secret");
+  const qtyOf = () => psqlLiv("select string_agg(name || '=' || trim_scale(quantity), ', ' order by name) from public.products where merc_key in ('carottes test', 'burrata test', 'mozzarella test')");
+  const before = Object.fromEntries(qtyOf().split(', ').map((x) => x.split('=')).map(([k, v]) => [k, Number(v)]));
+  await boss.goto(APP + '#/livraisons');
+  await boss.setInputFiles('#invoice-file', { name: 'facture-881.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4 facture de test') });
+  await boss.locator('[data-invoice-sent]').getByText(/Facture envoyée : l'appli la lit/).waitFor();
+  const askedInv = JSON.parse(psqlLiv("select body from net.sent where url = 'https://api.anthropic.com/v1/messages' order by id desc limit 1"));
+  assert.equal(askedInv.messages[0].content[0].type, 'document', 'le PDF part tel quel');
+  assert.match(askedInv.messages[0].content[1].text, /dossier des factures d'achat/, 'avec la consigne des factures');
+  const invLine = (label, product, quantity, unit, price) => ({ label, product, quantity, unit, unit_price: price, line_total: null, lot: '', use_by: '', new_name: '', category: '', piece_g: null, packs: null, pack_name: '', pack_size: null });
+  const invAnswer = JSON.stringify({ stop_reason: 'end_turn', content: [{ type: 'text', text: JSON.stringify({
+    readable: true, doc_type: 'facture', goods: true, supplier: 'Primeur Test', bl_number: 'FAC-881', bl_date: '2026-11-28', total_ht: 45.4, remarks: '',
+    refs: [{ number: 'BL-2026-118', date: '2026-11-25' }],
+    lines: [invLine('CAROTTES CAT.1', 'Carottes test', 12, 'kg', 1.7), invLine('BURRATA 125G', 'Burrata test', 6, 'pièce', 1.5), invLine('MOZZARELLA BUFALA', 'Mozzarella test', 2, 'kg', 8)] }) }] });
+  psqlLiv(`insert into net._http_response (id, status_code, content) select max(id), 200, '${invAnswer.replace(/'/g, "''")}' from net.sent where url = 'https://api.anthropic.com/v1/messages'`);
+  psqlLiv('select public.delivery_auto_run()');   // la tâche de chaque minute relève la lecture
+  assert.equal(psqlLiv("select status from public.invoice_files where name = 'facture-881.pdf'"), 'goods', 'une facture de marchandises');
+  psqlLiv("update public.deliveries set auto_after = now() where doc_kind = 'facture' and status = 'draft'");
+  psqlLiv('select public.delivery_auto_run()');   // deux minutes plus tard : elle entre en stock toute seule
+  const afterInv = Object.fromEntries(qtyOf().split(', ').map((x) => x.split('=')).map(([k, v]) => [k, Number(v)]));
+  assert.deepEqual([afterInv['Carottes test'] - before['Carottes test'], afterInv['Burrata test'] - before['Burrata test'], afterInv['Mozzarella test'] - before['Mozzarella test']], [0, 0, 2],
+    'carottes et burrata déjà reçues avec le bon cité (carottes comptées depuis), la mozzarella en plus');
+  await boss.reload();
+  const invRow = boss.locator('[data-kind="facture"]').filter({ hasText: 'n° FAC-881' });
+  await invRow.getByText('Facture · Primeur Test').waitFor();
+  await boss.locator('[data-delivery="Primeur Test"]').filter({ hasText: 'BL-2026-118' }).getByText(/facturé/).waitFor();
+  await invRow.click();
+  await boss.locator('[data-done]').getByText(/Entrée en stock\s+toute seule, d'après la facture/).waitFor();
+  const invLinks = boss.getByTestId('delivery-links');
+  await invLinks.locator('[data-bon="BL-2026-118"]').getByText(/cité sur la facture/).waitFor();
+  const invLines = boss.getByTestId('delivery-lines');
+  await invLines.locator('[data-line="Burrata test"] [data-flag="Déjà reçu avec le bon"]').waitFor();
+  await boss.getByTestId('delivery-issues').locator('[data-issue="counted"]').getByText(/Compté à l'inventaire depuis la livraison/).waitFor();
+  assert.equal(await boss.getByRole('button', { name: /Voir la facture/ }).count(), 1, 'le PDF se rouvre');
+  await noOverflow(boss, 'facture d\'achat');
+  await shot(boss, '13zn-facture-achat');
+  // Le bon de la mozzarella n'est pas cité sur la facture : le gérant le relie, la mozzarella ne compte plus deux fois.
+  const bon119 = await boss.locator('#link-to option', { hasText: 'BL-2026-119' }).getAttribute('value');
+  await boss.selectOption('#link-to', bon119);
+  await boss.getByRole('button', { name: 'Relier', exact: true }).click();
+  await see(boss, 'Bon relié à la facture : le stock ne compte plus deux fois');
+  await invLinks.locator('[data-bon="BL-2026-119"]').getByText(/relié à la main/).waitFor();
+  await invLines.locator('[data-line="Mozzarella test"] [data-flag="1 kg en plus du bon"]').waitFor();
+  assert.equal(Number(psqlLiv("select trim_scale(quantity) from public.products where merc_key = 'mozzarella test'")), before['Mozzarella test'] + 1, 'seul le kilo en plus reste');
+  assert.equal(psqlLiv("select count(*) from public.email_outbox where kind = 'livraison' and subject like 'Facture Primeur Test : %' and body like 'Facture entrée en stock toute seule%BL-2026-118%'"), '1', 'le gérant est prévenu des écarts');
+  // Un équipier voit la facture, sans pouvoir relier ni détacher.
+  await theo.goto(APP + '#/livraisons');
+  await theo.locator('[data-kind="facture"]').filter({ hasText: 'n° FAC-881' }).click();
+  await theo.getByTestId('delivery-links').locator('[data-bon="BL-2026-119"]').waitFor();
+  assert.equal(await theo.locator('#link-to').count() + await theo.getByRole('button', { name: 'Retirer', exact: true }).count(), 0, 'un équipier ne relie rien');
+  assert.equal(await theo.locator('#invoice-file').count(), 0, "un équipier n'ajoute pas de facture");
+  // Administration : les factures reçues, et le dossier à relier.
+  await boss.goto(APP + '#/reglages');
+  await boss.getByTestId('invoice-files').getByText(/Pas encore relié/).waitFor();
+  await boss.getByTestId('invoice-files').getByText(/1 facture en stock/).waitFor();
+  await boss.getByTestId('invoice-files').getByRole('button', { name: 'Voir' }).click();
+  await boss.getByTestId('invoice-files-list').locator('[data-invoice-file="facture-881.pdf"]').getByText('Dans Livraisons').waitFor();
+  await noOverflow(boss, 'factures d\'achat');
+  await shot(boss, '13zn-factures-reglages');
+  await boss.keyboard.press('Escape');
+  psqlLiv("delete from vault.decrypted_secrets where name = 'anthropic_api_key'");
+  step("factures d'achat : la facture d'un bon déjà reçu n'ajoute que ce qui manque ; un bon oublié se relie à la main ; le gérant suit les factures reçues");
+
   // 13 undecies. Numéros utiles : la responsable en ajoute un, l'équipier l'appelle d'un geste.
   await ines.goto(APP + '#/numeros');
   await ines.locator('[data-contact="SAMU, urgence médicale"]').waitFor();

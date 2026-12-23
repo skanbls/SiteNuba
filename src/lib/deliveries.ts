@@ -8,6 +8,8 @@
  * colle pas (`unit_issue`) attend qu'une personne indique la quantité, et le contenu des colis est retenu par produit.
  * Depuis la 0044, la base compare aussi quantité × prix au total de la ligne, le prix au dernier prix payé et la
  * quantité à ce qui a déjà été reçu ; le prix de référence (`ref_price`) est le dernier payé, sinon la mercuriale.
+ * Depuis la 0046, une facture d'achat est une réception comme un bon (`doc_kind = 'facture'`) : reliée à ses bons, elle
+ * ne fait entrer que ce qu'ils n'ont pas apporté (`stocked` sur chaque ligne).
  */
 
 export interface MercProduct { key: string; name: string; category: string; supplier: string; unit: string; label: string }
@@ -55,9 +57,11 @@ export interface DeliveryLine {
   product_unit?: string | null;
   merc_name?: string | null;
   merc_unit?: string | null;
+  /** 0046 : ce que la ligne d'une facture a fait entrer en stock (le reste était arrivé avec un bon). */
+  stocked?: number | null;
 }
 
-export interface DeliveryIssue { kind: 'missing' | 'quantity' | 'extra' | 'price' | 'use_by' | 'total' | 'unmatched' | 'reading' | 'new'; product: string; text: string }
+export interface DeliveryIssue { kind: 'missing' | 'quantity' | 'extra' | 'price' | 'use_by' | 'total' | 'unmatched' | 'reading' | 'new' | 'counted'; product: string; text: string }
 
 /** Un produit ajouté à la mercuriale d'après un bon (0042), tel que l'Administration le montre. */
 export interface MercAddition {
@@ -110,6 +114,65 @@ export interface Delivery {
   auto_error?: string;
   /** 0041 : secondes avant la validation automatique (null : pas prévue). */
   auto_in?: number | null;
+  /** 0046 : un bon de livraison, ou une facture d'achat. */
+  doc_kind?: 'bon' | 'facture';
+  /** 0046 : les bons cités sur une facture. */
+  refs?: { number: string; date: string | null }[];
+  /** 0046 : la facture d'un bon (comment elle a été reliée : `link_how`). */
+  invoice_id?: string | null;
+  link_how?: LinkHow;
+  invoice?: { id: string; bl_number: string; bl_date: string | null; supplier_name: string } | null;
+  /** 0046 : les bons d'une facture. */
+  bons?: { id: string; bl_number: string; bl_date: string | null; received_at: string | null; link_how: LinkHow }[] | null;
+  /** 0046 : ce qu'on peut relier à la main (bons pour une facture, factures pour un bon). */
+  link_options?: { id: string; bl_number: string; bl_date: string | null; supplier_name: string }[];
+}
+
+/** Comment une facture et un bon ont été reliés (0046) ; « aucune » : détaché à la main. */
+export type LinkHow = '' | 'numero' | 'reference' | 'montant' | 'date' | 'main' | 'aucune';
+export function linkHowText(h: LinkHow | undefined): string {
+  switch (h) {
+    case 'numero': return 'même numéro';
+    case 'reference': return 'cité sur la facture';
+    case 'montant': return 'même montant';
+    case 'date': return 'même jour, mêmes produits';
+    case 'main': return 'relié à la main';
+    default: return '';
+  }
+}
+
+/** Une facture : ce que sa ligne a fait entrer, quand un bon en avait déjà apporté une partie (0046). */
+export function stockedText(l: DeliveryLine): { tone: 'info'; text: string } | null {
+  if (l.skip || !l.product_id || l.stocked === null || l.stocked === undefined || !l.quantity) return null;
+  if (l.stocked <= 0) return { tone: 'info', text: 'Déjà reçu avec le bon' };
+  if (l.stocked < l.quantity) return { tone: 'info', text: `${fmtQty(l.stocked)} ${lineUnit(l)} en plus du bon`.replace('  ', ' ') };
+  return null;
+}
+
+/** Un fichier du dossier des factures d'achat (0046), tel que l'Administration le montre. */
+export interface InvoiceFile {
+  id: string; drive_id: string | null; name: string; mime: string; size: number | null; source: 'drive' | 'app';
+  status: 'new' | 'reading' | 'goods' | 'other' | 'old' | 'duplicate' | 'error';
+  error: string; note: string; doc_type: string; supplier: string; number: string; doc_date: string | null; total_ht: number | null;
+  delivery_id: string | null; created_at: string; done_at: string | null; tries: number; by: string | null; kept: boolean;
+}
+export interface InvoiceList {
+  settings: { folder_url: string; start_on: string; synced_at: string | null } | null;
+  read_today: number;
+  files: InvoiceFile[];
+}
+
+/** Où en est une facture reçue, en mots simples. */
+export function invoiceState(f: Pick<InvoiceFile, 'status' | 'error' | 'note' | 'delivery_id'>): { tone: 'ok' | 'warn' | 'bad' | 'info'; text: string } {
+  switch (f.status) {
+    case 'new': return { tone: 'warn', text: f.error ? `En attente : ${f.error}` : 'En attente de lecture' };
+    case 'reading': return { tone: 'warn', text: 'Lecture en cours' };
+    case 'goods': return f.delivery_id ? { tone: 'ok', text: 'Dans Livraisons' } : { tone: 'info', text: 'Retirée de Livraisons' };
+    case 'duplicate': return { tone: 'info', text: f.note || 'Doublon' };
+    case 'old': return { tone: 'info', text: f.note || 'Trop ancienne' };
+    case 'other': return { tone: 'info', text: f.note || 'Laissée de côté' };
+    default: return { tone: 'bad', text: f.error || 'Pas lue' };
+  }
 }
 
 /** Où en est la réception automatique : lecture en cours, validation prévue, ou rien (à la main, ou finie). */

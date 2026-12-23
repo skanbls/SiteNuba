@@ -7,9 +7,9 @@ import { Avatar, Field, Layout, Loading, Section, Sheet, Spinner, useToast } fro
 import { useQuery } from '@tanstack/react-query';
 import pushSource from '../../supabase/functions/push/index.ts?raw';
 import { buildAppsScript, folderId, sheetId } from '../lib/appsScript';
-import { useAccountants, useAccountingSettings, useAllRights, useDashboard, useDeliverySettings, useDriveSource, useEmailLog, useEmailSettings, useKiosks, useMercSources, useRefresh, useSites, useTeam } from '../lib/data';
+import { useAccountants, useAccountingSettings, useAllRights, useDashboard, useDeliverySettings, useDriveSource, useEmailLog, useEmailSettings, useInvoiceFiles, useKiosks, useMercSources, useRefresh, useSites, useTeam } from '../lib/data';
 import { EMPTY_DELIVERY, type DeliverySettings } from '../lib/delivery';
-import { additionState, type MercAddition } from '../lib/deliveries';
+import { additionState, invoiceState, type InvoiceFile, type MercAddition } from '../lib/deliveries';
 import type { MercSource } from '../lib/production';
 import { AREAS, type Area } from '../lib/rights';
 import { appUrl, frError, key as publicKey, supabase, url as projectUrl } from '../lib/supabase';
@@ -66,6 +66,7 @@ export default function Settings() {
   const dashboard = useDashboard(true);
   // Dossier Drive des salariés, copié dans l'appli (migration 0028).
   const driveSrc = useDriveSource(true);
+  const invoices = useInvoiceFiles(true);
   // Onglet « Planning équipe » du tableau de bord (migration 0027).
   const planningSync = useQuery({
     queryKey: ['merc', 'planning'],
@@ -422,7 +423,7 @@ export default function Settings() {
       {pair && <PairCodeSheet label={pair.label} code={pair.code} onClose={closePair} />}
       {rightsFor && <RightsSheet key={rightsFor.id} person={rightsFor} areas={areasOf(rightsFor.id)} onClose={closeRights} />}
       {mailSheet && mail.data && <MailSheet settings={mail.data} onClose={closeMail} />}
-      {mercSheet && <MercSheet sources={merc.data ?? []} dashboardUrl={dashboard.data?.sheet_url ?? ''} docsUrl={driveSrc.data?.folder_url ?? ''} keyAt={mercStatus.data?.key_created_at ?? null} onClose={closeMerc} />}
+      {mercSheet && <MercSheet sources={merc.data ?? []} dashboardUrl={dashboard.data?.sheet_url ?? ''} docsUrl={driveSrc.data?.folder_url ?? ''} invoicesUrl={invoices.data?.settings?.folder_url ?? ''} keyAt={mercStatus.data?.key_created_at ?? null} onClose={closeMerc} />}
       {blSheet && <DeliverySheet settings={delivery.data ?? EMPTY_DELIVERY} onClose={closeBl} />}
       {zeltySheet && <ZeltySheet url={accounting.data?.zelty_url ?? ''} onClose={() => setZeltySheet(false)} />}
       {accSheet && <AccountantSheet access={accSheet} onClose={closeAcc} />}
@@ -569,6 +570,68 @@ function NewProducts() {
   );
 }
 
+/** Les factures d'achat reçues du dossier Drive ou de l'appli (0046) : le gérant seulement. */
+function InvoiceFiles() {
+  const toast = useToast();
+  const refresh = useRefresh();
+  const q = useInvoiceFiles(true);
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState('');
+  if (!q.data) return null;
+  const { settings, files, read_today: today } = q.data;
+  const goods = files.filter((f) => f.status === 'goods').length;
+  const waiting = files.filter((f) => f.status === 'new' || f.status === 'reading').length;
+  const errors = files.filter((f) => f.status === 'error').length;
+  const euro = (n: number | null) => (n === null ? '' : `${Number(n).toLocaleString('fr-FR', { style: 'currency', currency: 'EUR' })} HT`);
+  async function retry(f: InvoiceFile) {
+    setBusy(f.id);
+    const { error } = await supabase.rpc('invoice_retry', { p_id: f.id });
+    setBusy('');
+    if (error) return toast(frError(error), 'bad');
+    await refresh('invoices');
+    toast('Lecture relancée');
+  }
+  return (
+    <>
+      <div className="row wrap" data-testid="invoice-files">
+        <div className="grow">
+          <span className="t">Factures d'achat</span>
+          <span className="sub">{settings?.folder_url
+            ? `Dossier relié${settings.synced_at ? `, dernier passage du script ${fmtDay(settings.synced_at)} à ${fmtTime(settings.synced_at)}` : ' : en attente du nouveau script Google'}. Factures arrivées depuis le ${fmtDay(settings.start_on)}.`
+            : "Pas encore relié : dans Mercuriales, colle le lien du dossier des factures d'achat, puis « Créer le script »."}</span>
+          {files.length > 0 && <span className="sub">{[goods ? `${plural(goods, 'facture')} en stock` : '', waiting ? `${waiting} en lecture` : '', today ? `${plural(today, 'lecture')} ces dernières 24 heures` : ''].filter(Boolean).join(' · ')}</span>}
+          {errors > 0 && <span className="sub" style={{ color: 'var(--bad)' }}>{plural(errors, 'facture')} pas lue{errors > 1 ? 's' : ''} : ouvre la liste.</span>}
+        </div>
+        {files.length > 0 && <div className="end"><button type="button" className="btn sm" onClick={() => setOpen(true)}>Voir</button></div>}
+      </div>
+      {open && (
+        <Sheet title="Factures d'achat" onClose={() => setOpen(false)}>
+          <div className="list" data-testid="invoice-files-list">
+            {files.map((f) => {
+              const st = invoiceState(f);
+              return (
+                <div className="row wrap" key={f.id} data-invoice-file={f.name}>
+                  <div className="grow">
+                    <span className="t">{f.supplier || f.name || 'Facture'}</span>
+                    <span className="sub">{[f.number ? `n° ${f.number}` : '', f.doc_date ? `du ${fmtDay(f.doc_date)}` : '', euro(f.total_ht), f.supplier ? f.name : ''].filter(Boolean).join(' · ')}</span>
+                    <span className="sub">{f.source === 'app' ? `Ajoutée dans l'appli${f.by ? ` par ${f.by}` : ''}` : 'Dossier Drive'}, {fmtDay(f.created_at)} à {fmtTime(f.created_at)}</span>
+                    <span className="sub"><span className={`pill ${st.tone}`}>{st.text}</span></span>
+                  </div>
+                  <div className="end">
+                    {f.delivery_id && <Link className="btn sm" to={`/livraisons?l=${f.delivery_id}`}>Voir</Link>}
+                    {f.status === 'error' && f.kept && <button type="button" className="btn sm" disabled={!!busy} onClick={() => void retry(f)}>{busy === f.id ? <Spinner /> : 'Relire'}</button>}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+          <p className="note">Seules les factures de marchandises (aliments, boissons, entretien, consommables) entrent en stock, comme un bon de livraison : reliées à leurs bons, elles n'ajoutent que ce qui manque. Les autres (travaux, matériel, services, énergie, avoirs) restent ici, sans apparaître à l'équipe. Un même fichier, ou une facture déjà lue (même fournisseur, même numéro), n'est jamais compté deux fois.</p>
+        </Sheet>
+      )}
+    </>
+  );
+}
+
 /** Produits de la mercuriale Nuba et lecture automatique des bons de livraison (migration 0029). */
 function DeliveryReading() {
   const st = useQuery({
@@ -592,6 +655,7 @@ function DeliveryReading() {
           <div className="end"><Link className="btn sm" to="/stocks">Stocks</Link></div>
         </div>
         <NewProducts />
+        <InvoiceFiles />
         <div className="row wrap" data-testid="bl-reading">
           <div className="grow">
             <span className="t">Lecture des bons de livraison</span>
@@ -644,7 +708,7 @@ function SyncProblem({ brand, linked, syncedAt, log, keyAt }: {
   return null;
 }
 
-function MercSheet({ sources, dashboardUrl, docsUrl, keyAt, onClose }: { sources: MercSource[]; dashboardUrl: string; docsUrl: string; keyAt: string | null; onClose: () => void }) {
+function MercSheet({ sources, dashboardUrl, docsUrl, invoicesUrl, keyAt, onClose }: { sources: MercSource[]; dashboardUrl: string; docsUrl: string; invoicesUrl: string; keyAt: string | null; onClose: () => void }) {
   const toast = useToast();
   const refresh = useRefresh();
   const urlOf = (b: string) => sources.find((s) => s.brand === b)?.sheet_url ?? '';
@@ -654,19 +718,29 @@ function MercSheet({ sources, dashboardUrl, docsUrl, keyAt, onClose }: { sources
   const [tb, setTb] = useState(dashboardUrl);
   const [st, setSt] = useState(urlOf('site'));
   const [dc, setDc] = useState(docsUrl);
+  const [fc, setFc] = useState(invoicesUrl);
   const [script, setScript] = useState('');
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
 
   async function create(e: FormEvent) {
     e.preventDefault();
-    const a = sheetId(sn), b = sheetId(cm), c = sheetId(nb), t = sheetId(tb), w = sheetId(st), d = folderId(dc);
+    const a = sheetId(sn), b = sheetId(cm), c = sheetId(nb), t = sheetId(tb), w = sheetId(st), d = folderId(dc), f = folderId(fc);
     const bad = [nb.trim() && !c ? 'Nuba' : '', sn.trim() && !a ? 'Saveurs Nomades' : '', cm.trim() && !b ? 'Comptoir Méditerranéen' : '', tb.trim() && !t ? 'le tableau de bord' : '', st.trim() && !w ? 'le contenu du site' : ''].filter(Boolean);
     if (bad.length) return setErr(`Lien non reconnu pour ${bad.join(' et ')}. Ouvre la mercuriale dans Google Sheets et copie l'adresse en haut du navigateur : elle commence par https://docs.google.com/spreadsheets/d/`);
     if (dc.trim() && !d) return setErr("Lien du dossier des salariés non reconnu. Ouvre le dossier dans Google Drive et copie l'adresse en haut du navigateur : elle contient /folders/.");
-    if (!a && !b && !c && !t && !w && !d) return setErr('Colle le lien d\'au moins une mercuriale.');
+    if (fc.trim() && !f) return setErr("Lien du dossier des factures non reconnu. Ouvre le dossier dans Google Drive et copie l'adresse en haut du navigateur : elle contient /folders/.");
+    if (!a && !b && !c && !t && !w && !d && !f) return setErr('Colle le lien d\'au moins une mercuriale.');
     setBusy(true);
     setErr('');
+    // Le dossier des factures d'achat (0046) : enregistré avant la clé, pour ne pas la changer pour rien.
+    if (f || invoicesUrl) {
+      const r = await supabase.rpc('invoice_folder_set', { p_url: f ? `https://drive.google.com/drive/folders/${f}` : '' });
+      if (r.error && !(r.error.code === 'PGRST202' && !f)) {
+        setBusy(false);
+        return setErr(r.error.code === 'PGRST202' ? "Pour lire les factures d'achat, le gérant doit d'abord exécuter la mise à jour 0046 dans Supabase." : frError(r.error));
+      }
+    }
     const clean = (id: string) => (id ? `https://docs.google.com/spreadsheets/d/${id}/edit` : '');
     const args = { p_sn_url: clean(a), p_cm_url: clean(b), p_nuba_url: clean(c), p_dashboard_url: clean(t) };
     let { data, error } = await supabase.rpc('merc_new_key', { ...args, p_site_url: clean(w), p_docs_url: d ? `https://drive.google.com/drive/folders/${d}` : '' });
@@ -688,8 +762,8 @@ function MercSheet({ sources, dashboardUrl, docsUrl, keyAt, onClose }: { sources
     }
     setBusy(false);
     if (error) return setErr(frError(error));
-    await refresh('merc', 'dashboard', 'events', 'drive');
-    setScript(buildAppsScript({ url: projectUrl ?? '', publicKey: publicKey ?? '', syncKey: data as string, saveursNomades: a, comptoir: b, nuba: c, tableau: t, site: w, documents: d, date: new Date().toLocaleDateString('fr-FR') }));
+    await refresh('merc', 'dashboard', 'events', 'drive', 'invoices');
+    setScript(buildAppsScript({ url: projectUrl ?? '', publicKey: publicKey ?? '', syncKey: data as string, saveursNomades: a, comptoir: b, nuba: c, tableau: t, site: w, documents: d, factures: f, date: new Date().toLocaleDateString('fr-FR') }));
   }
 
   async function copy() {
@@ -718,6 +792,9 @@ function MercSheet({ sources, dashboardUrl, docsUrl, keyAt, onClose }: { sources
           <Field label="Dossier des salariés (Google Drive)" hint="Le dossier qui contient un dossier par personne (contrats, pièces d'identité, DPAE, bulletins de paie…). L'appli en garde une copie, même arborescence, pour toi et la comptable.">
             <input className="in" id="merc-docs" inputMode="url" value={dc} onChange={(e) => setDc(e.target.value)} placeholder="https://drive.google.com/drive/folders/…" />
           </Field>
+          <Field label="Dossier des factures d'achat (Google Drive)" hint="Le dossier où arrivent les factures des fournisseurs (PDF ou photos, sous-dossiers compris). Les factures de marchandises mettent le stock à jour, sans compter deux fois ce qu'un bon de livraison a déjà fait entrer ; les autres sont laissées de côté.">
+            <input className="in" id="merc-factures" inputMode="url" value={fc} onChange={(e) => setFc(e.target.value)} placeholder="https://drive.google.com/drive/folders/…" />
+          </Field>
           {keyAt ? (
             <p className="err" data-testid="merc-replace">
               Tu as déjà un script, créé {fmtDay(keyAt)} à {fmtTime(keyAt)}. En créer un nouveau l'arrête : continue seulement si tu vas coller le nouveau tout de suite, à la place de l'ancien.
@@ -732,7 +809,7 @@ function MercSheet({ sources, dashboardUrl, docsUrl, keyAt, onClose }: { sources
             <li>Copie le script ci-dessous. Il contient ta clé : il ne s'affichera plus.</li>
             <li>Sur ton ordinateur, ouvre script.google.com avec ton compte Google. Si tu as déjà un projet Nuba, ouvre-le ; sinon « Nouveau projet ».</li>
             <li>Efface tout le texte déjà présent, colle le script, et enregistre (icône disquette).</li>
-            <li>En haut, choisis la fonction « installer », puis « Exécuter ». Google demande d'autoriser l'accès à tes feuilles (et à ton Drive, pour le dossier des salariés) : accepte (s'il parle d'application non validée : « Paramètres avancés », puis « Accéder »).</li>
+            <li>En haut, choisis la fonction « installer », puis « Exécuter ». Google demande d'autoriser l'accès à tes feuilles (et à ton Drive, pour le dossier des salariés et celui des factures) : accepte (s'il parle d'application non validée : « Paramètres avancés », puis « Accéder »).</li>
             <li>Reviens ici : la date de réception s'affiche sous chaque mercuriale. Ensuite, tout se met à jour seul, toutes les dix minutes.</li>
             <li>Sur script.google.com/home/triggers (« Mes déclencheurs »), il ne doit rester qu'une ligne « envoyerSiChangement » : celle de ce projet. Supprime les autres (⋮ puis « Supprimer le déclencheur »), sinon un ancien script continue d'envoyer avec son ancienne clé.</li>
             <li>Ne crée plus de nouveau script ensuite : chaque « Créer le script » change la clé et arrête celui que tu viens de coller.</li>
