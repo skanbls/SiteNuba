@@ -3,9 +3,9 @@
  * La base calcule tout (hours_bank, hours_bank_team) ; ici, la mise en mots et la saisie des ajustements.
  */
 
-/** Minutes. `planned` (0048) : comptées d'après le planning, les jours passés où personne de l'équipe n'a pointé. */
-export interface HourWeek { week: string; worked: number; planned?: number; credit: number; expected: number; gap: number }
-export interface HourCurrent { week: string; worked: number; planned?: number; credit: number; expected: number; left: number }
+/** Minutes. */
+export interface HourWeek { week: string; worked: number; credit: number; expected: number; gap: number }
+export interface HourCurrent { week: string; worked: number; credit: number; expected: number; left: number }
 export type AdjustKind = 'depart' | 'paiement' | 'correction';
 export interface HourAdjust { id: string; day: string; minutes: number; kind: AdjustKind; note: string; by_name: string | null }
 export interface HourBank {
@@ -73,8 +73,8 @@ export function parseHours(s: string): number | null {
   return null;
 }
 
-/** Ce qui est fait cette semaine : pointé (et compté d'après le planning) + absences, sur le contrat. */
+/** Ce qui est fait cette semaine : pointé + absences, sur le contrat. */
 export function weekProgress(c: HourCurrent): { done: number; pct: number } {
-  const done = c.worked + (c.planned ?? 0) + c.credit;
+  const done = c.worked + c.credit;
   return { done, pct: c.expected > 0 ? Math.min(100, Math.round((done / c.expected) * 100)) : 0 };
 }

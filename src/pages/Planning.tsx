@@ -4,7 +4,7 @@ import { Icon } from '../components/Icon';
 import { Avatar, Field, Layout, Loading, Section, Sheet, Spinner, useToast } from '../components/ui';
 import { useLeaves, usePlanningHours, useRefresh, useShifts, useSites, useSwaps, useTeam } from '../lib/data';
 import { hm } from '../lib/hourBank';
-import { counterEnd, counterLine, frDay, matchShifts, planDays, serviceDay, shiftWorkMs, type PersonWeek, type Real, type WeekEntry } from '../lib/planningHours';
+import { counterEnd, counterLine, matchShifts, serviceDay, shiftWorkMs, todoLine, todoOf, weekHint, type PersonWeek, type Real, type WeekEntry } from '../lib/planningHours';
 import { useMe, useSession } from '../lib/session';
 import { frError, supabase } from '../lib/supabase';
 import { addDays, dayKey, fmtDateShort, fmtDur, fmtTime, shiftRange, timeInput, weekStart } from '../lib/time';
@@ -70,10 +70,8 @@ export default function Planning() {
     const byShift = new Map<string, Real>();
     const extra = new Map<string, WeekEntry[]>();
     const now = Date.now();
-    // 0048 : un jour passé où personne n'a pointé, le planning compte (« Compté au planning » plutôt que « Pas pointé »).
-    const fromPlan = planDays(hd?.people ?? [], hd?.today ?? dayKey(new Date()));
     for (const h of hd?.people ?? []) {
-      const r = matchShifts(list.filter((s) => s.profile_id === h.profile_id), h.entries, now, fromPlan);
+      const r = matchShifts(list.filter((s) => s.profile_id === h.profile_id), h.entries, now);
       r.byShift.forEach((v, k) => byShift.set(k, v));
       for (const e of r.extra) {
         const k = `${h.profile_id}|${serviceDay(e.clock_in)}`;
@@ -84,7 +82,6 @@ export default function Planning() {
   }, [hd, list]);
   const showTotals = !!hd && hd.people.some((h) => people.get(h.profile_id)?.on_planning !== false);
   const today = hd?.today ?? todayKey;
-  const since = hd?.start_on ? `depuis le ${frDay(hd.start_on)}` : '';
 
   const [editing, setEditing] = useState<Editing>(null);
   const [leaveSheet, setLeaveSheet] = useState(false);
@@ -274,7 +271,7 @@ export default function Planning() {
               <tr>
                 <th></th>
                 {days.map((d, i) => (<th key={i} className={dayKey(d) === todayKey ? 'today' : undefined}>{DAYS[i]} {d.getDate()}</th>))}
-                {showTotals && <th className="tot" data-testid="planning-totals-head">Semaine{since && <small>compteur {since}</small>}</th>}
+                {showTotals && <th className="tot" data-testid="planning-totals-head">Semaine<small>à faire, puis cumul depuis le contrat</small></th>}
               </tr>
             </thead>
             <tbody>
@@ -329,7 +326,7 @@ export default function Planning() {
           <p className="note" data-testid="planning-hidden-note">{hiddenCount === 1 ? '1 personne est masquée' : `${hiddenCount} personnes sont masquées`} du planning. Touche « Qui afficher » pour changer.</p>
         )}
         {showTotals && (
-          <p className="note" data-testid="planning-totals-note">Au bout de chaque ligne : les heures prévues cette semaine sur celles du contrat (pauses déduites), puis le compteur d'heures {since || 'depuis son départ'}, en fin de semaine si le planning est suivi : heures pointées les jours passés (un jour où personne n'a pointé, les heures du planning), services prévus ensuite. « Ajoute 2 h » : il manque des heures ; « retire 1 h » : il y en a trop. Sous chaque service passé, les heures pointées : en vert à l'heure, en orange un retard ou un départ avant l'heure, en rouge pas pointé.</p>
+          <p className="note" data-testid="planning-totals-note">Au bout de chaque ligne, d'abord la semaine : les heures prévues (pauses déduites) sur les heures à faire, c'est-à-dire le contrat moins les absences (formation, congés, fermeture). « Ajoute 2 h » : il manque des heures cette semaine ; « retire 1 h » : il y en a trop. Ensuite le cumul depuis le début du contrat, en fin de semaine si le planning est suivi : heures à récupérer ou à rattraper. Les jours passés comptent les heures pointées : un service pas pointé manque. Sous chaque service passé, les heures pointées : en vert à l'heure, en orange un retard ou un départ avant l'heure, en rouge pas pointé.</p>
         )}
         {editor && <p className="note">Touche une case vide pour ajouter un service, ou un service pour le modifier. Pour une coupure, touche le petit « + » sous le premier service, ou « Ajouter une coupure » en créant le service.</p>}
         {list.some((s) => s.source === 'sheet') && (
@@ -376,23 +373,26 @@ export default function Planning() {
                 {totals.map(({ p, ms }) => {
                   const cap = p.weekly_hours * 3_600_000;
                   const extra = p.contract === 'extra' || cap === 0;
-                  const over = !extra && ms > cap;
                   const h = hoursOf.get(p.id);
-                  const ce = h ? counterEnd(h, weekKey, today) : null;
+                  const wk = h ? weekHint(h, weekKey, today) : null;
                   const line = h ? counterLine(h, weekKey, today) : '';
+                  const todo = h ? todoLine(h) : '';
+                  const goal = h && todo ? todoOf(h) * 60000 : cap;
+                  const over = !extra && ms > goal + 15 * 60000;
                   return (
                     <div className="row" key={p.id} data-hours={p.first_name}>
                       <Avatar p={p} />
                       <div className="grow">
                         <span className="t">{fullName(p)}</span>
                         <span className="sub">{[p.job || (extra ? 'Extra' : ''), h && h.worked > 0 ? `pointé ${hm(h.worked)}` : ''].filter(Boolean).join(' · ')}</span>
-                        {!extra && <div className={'bar' + (over ? ' over' : '')}><i style={{ width: `${Math.min(100, (ms / cap) * 100)}%` }} /></div>}
+                        {!extra && <div className={'bar' + (over ? ' over' : '')}><i style={{ width: `${goal > 0 ? Math.min(100, (ms / goal) * 100) : 100}%` }} /></div>}
+                        {todo && <span className="sub">Semaine : {todo}.</span>}
                         {line && <span className="sub">{line}</span>}
                       </div>
                       <div style={{ textAlign: 'right' }}>
                         <span className="t num" style={{ display: 'block' }}>{fmtDur(ms)}</span>
-                        {over ? <span className="pill warn">+{fmtDur(ms - cap)}</span> : <span className="sub">{extra ? 'Extra' : `sur ${hours(p.weekly_hours)} h`}</span>}
-                        {ce && ce.value && <span className={`pill ${ce.tone}`} style={{ display: 'block', marginTop: 4 }}>{ce.hint}</span>}
+                        <span className="sub">{extra ? 'Extra' : h && todo ? `sur ${hm(todoOf(h))} à faire` : `sur ${hours(p.weekly_hours)} h`}</span>
+                        {wk && <span className={`pill ${wk.tone}`} data-week-hint style={{ display: 'block', marginTop: 4 }}>{wk.text}</span>}
                       </div>
                     </div>
                   );
@@ -730,15 +730,19 @@ function WhoSheet({ team, onClose }: { team: Profile[]; onClose: () => void }) {
   );
 }
 
-/* ---------- Le bout de la ligne : prévu sur contrat, compteur depuis son départ en fin de semaine (0047, 0048) ---------- */
+/* ---------- Le bout de la ligne : la semaine en heures à faire, puis le cumul depuis le début du contrat (0047, 0049) ---------- */
 function WeekTotal({ h, name, week, today }: { h: PersonWeek | undefined; name: string; week: string; today: string }) {
   if (!h) return <td className="tot" />;
-  const ce = counterEnd(h, week, today);
-  const label = [`${name} : ${hm(h.planned)} prévues`, h.tracked ? `sur ${hm(h.expected)}` : '', h.worked > 0 ? `${hm(h.worked)} pointées` : '',
-    ce?.value ? `compteur${h.start_on ? ` depuis le ${frDay(h.start_on)}` : ''} en fin de semaine ${ce.value}, ${ce.hint}` : ce?.hint ?? ''].filter(Boolean).join(', ');
+  const wk = weekHint(h, week, today);
+  const ce = counterEnd(h);
+  const todo = h.tracked && h.started ? todoOf(h) : null;
+  const label = [`${name} : ${hm(h.planned)} prévues`, todo !== null ? `sur ${hm(todo)} à faire` : h.tracked ? `sur ${hm(h.expected)}` : '',
+    wk?.text ?? '', h.worked > 0 ? `${hm(h.worked)} pointées` : '',
+    ce?.value ? `cumul depuis le début du contrat en fin de semaine ${ce.value}, ${ce.hint}` : ce?.hint ?? ''].filter(Boolean).join(', ');
   return (
     <td className="tot" data-week-total={name} aria-label={label}>
-      <span className="t num">{hm(h.planned)}{h.tracked && <small> / {hm(h.expected)}</small>}</span>
+      <span className="t num">{hm(h.planned)}{todo !== null ? <small> / {hm(todo)} à faire</small> : h.tracked && <small> / {hm(h.expected)}</small>}</span>
+      {wk && <small className={`hint wk ${wk.tone}`} data-week-hint>{wk.text}</small>}
       {h.worked > 0 && <small className="hint num">pointé {hm(h.worked)}</small>}
       {ce?.value && <span className={`pill ${ce.tone}`} data-counter={ce.value}>{ce.value}</span>}
       {ce && <small className="hint" data-counter-hint>{ce.hint}</small>}

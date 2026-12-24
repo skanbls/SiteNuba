@@ -11,9 +11,9 @@ const weekOf = (d: string) => `Semaine du ${fromDayKey(d).toLocaleDateString('fr
 const missing = (e: unknown) => /function|schema cache|does not exist/i.test(String((e as Error)?.message ?? e));
 const hours = (n: number) => `${String(n).replace('.', ',')} h`;
 
-/** « 30 h pointées + 7 h au planning + 7 h d'absence sur 35 h ». */
+/** « 30 h pointées + 7 h d'absence sur 35 h ». */
 function detail(w: HourWeek | HourCurrent) {
-  return `${hm(w.worked)} pointées${w.planned ? ` + ${hm(w.planned)} au planning` : ''}${w.credit ? ` + ${hm(w.credit)} d'absence` : ''} sur ${hm(w.expected)}`;
+  return `${hm(w.worked)} pointées${w.credit ? ` + ${hm(w.credit)} d'absence` : ''} sur ${hm(w.expected)}`;
 }
 
 function Balance({ b }: { b: HourBank }) {
@@ -79,7 +79,7 @@ export function MyHourBank() {
         ))}
       </div>
       {weeks.length > 4 && <button type="button" className="link" style={{ alignSelf: 'flex-start' }} onClick={() => setAll(!all)}>{all ? 'Moins de semaines' : 'Toutes les semaines'}</button>}
-      <p className="note">Chaque semaine, du lundi au dimanche : tes heures pointées (pauses déduites) et tes absences acceptées sont comparées à ton contrat. Un jour où personne n'a pointé (pointeuse pas encore utilisée), ce sont les heures du planning qui comptent (« au planning »). Une journée d'absence compte pour {hm((b.weekly_hours * 60) / Math.max(1, b.work_days))} ; la récupération ne compte pas, elle utilise tes heures à récupérer. Un pointage oublié ? Demande au gérant de le corriger.</p>
+      <p className="note">Chaque semaine, du lundi au dimanche : tes heures pointées (pauses déduites) et tes absences acceptées (formation et école comprises) sont comparées à ton contrat, et ton solde les additionne depuis le début de ton contrat. Un service que tu n'as pas pointé manque à ton compteur. Une journée d'absence compte pour {hm((b.weekly_hours * 60) / Math.max(1, b.work_days))} ; la récupération ne compte pas, elle utilise tes heures à récupérer. Un pointage oublié ? Demande au gérant de le corriger.</p>
     </Section>
   );
 }
@@ -112,7 +112,7 @@ export function TeamHourBank() {
             ))}
           </div>
           <p className="note">
-            Départ du compteur : {longDate(t.start_on)}. Positif : heures à récupérer ; négatif : heures à rattraper.
+            Chacun part du début de son contrat (fiche dans Équipe), jamais avant le {longDate(t.start_on)}. Positif : heures à récupérer ; négatif : heures à rattraper.
             {t.untracked.length > 0 && ` Sans compteur (extra ou 0 h) : ${t.untracked.join(', ')}.`}
           </p>
         </>
@@ -240,7 +240,7 @@ function SettingsSheet({ onClose }: { onClose: () => void }) {
   return (
     <Sheet title="Réglages du compteur" onClose={onClose}>
       <div className="form">
-        <Field label="Départ du compteur" hint="Les semaines d'avant ne comptent pas. Une personne arrivée après commence à son arrivée.">
+        <Field label="Départ du compteur" hint="Aucun compteur ne part avant ce jour. Après, chacun part du début de son contrat (sa fiche dans Équipe), sinon de son arrivée dans l'appli.">
           <input className="in" type="date" id="bank-start" value={start} onChange={(e) => setStart(e.target.value)} />
         </Field>
         <button type="button" className="btn" disabled={!!busy || !start || start === t?.start_on}

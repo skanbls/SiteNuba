@@ -2717,6 +2717,8 @@ async function main() {
   step("compteur d'heures : chaque semaine, heures pointées et absences comparées au contrat ; Théo voit son solde, le gérant ajoute des heures payées et un jour de fermeture");
 
   // 13 vicies semel. Planning comparé aux pointages (0047) : la semaine dernière de Théo, services prévus en face de ses pointages.
+  const hmTxt = (m) => { const a = Math.round(Math.abs(m)); const h = Math.floor(a / 60); const r = a % 60; return h === 0 && r > 0 ? `${r} min` : r === 0 ? `${h} h` : `${h} h ${String(r).padStart(2, '0')}`; };
+  const counterTxt = (m) => (Math.abs(m) < 15 ? '0 h' : `${m > 0 ? '+' : '−'}${hmTxt(m)}`);
   const theoId = psql(`select id from public.profiles where first_name = 'Théo'`);
   const weekOf = (w) => `profile_id = '${theoId}' and starts_at >= ('${w}'::date + time '05:00') at time zone 'Europe/Paris'
         and starts_at < ('${w}'::date + 7 + time '05:00') at time zone 'Europe/Paris'`;
@@ -2729,7 +2731,7 @@ async function main() {
                        (4, time '11:00', time '19:00'), (6, time '11:00', time '15:00')) v(d, t0, t1);
         insert into public.time_entries (profile_id, clock_in, clock_out, source)
           values ('${theoId}', ('${lastWeek}'::date + time '09:00') at time zone 'Europe/Paris', ('${lastWeek}'::date + time '10:00') at time zone 'Europe/Paris', 'manuel');
-        -- 0048 : le samedi, personne n'a pointé ; Inès avait un service de 11 h à 15 h 30 avec une pause de 30 min.
+        -- Le samedi, personne n'a pointé ; Inès avait un service de 11 h à 15 h 30 avec une pause de 30 min : il manque (0049).
         delete from public.time_entries where clock_in >= ('${lastWeek}'::date + 5 + time '05:00') at time zone 'Europe/Paris'
           and clock_in < ('${lastWeek}'::date + 6 + time '05:00') at time zone 'Europe/Paris';
         delete from public.shifts where profile_id = (select id from public.profiles where first_name = 'Inès')
@@ -2747,30 +2749,34 @@ async function main() {
   await theoWeek.getByText('retard 30 min').waitFor();
   await theoWeek.locator('[data-real="missing"]').getByText('Pas pointé').waitFor();
   await theoWeek.locator('[data-extra]', { hasText: '09:00–10:00' }).getByText('Pointé hors planning').waitFor();
-  // Un jour où personne n'a pointé : le service compte d'après le planning, au lieu de « Pas pointé ».
+  // Un jour où personne n'a pointé : le service manque (l'équipe pointe), il n'est pas compté d'après le planning.
   const inesWeek = boss.locator('table.week tbody tr', { has: boss.locator('th', { hasText: 'Inès' }) });
-  await inesWeek.locator('[data-real="planned"]', { hasText: 'Compté au planning' }).waitFor();
+  await inesWeek.locator('[data-real="missing"]').getByText('Pas pointé').waitFor();
   const sinceTxt = new Date(`${lastWeek}T12:00:00Z`).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short', timeZone: 'UTC' }).replace(/^1 /, '1er ');
-  await boss.getByTestId('planning-totals-head').getByText(`compteur depuis le ${sinceTxt}`).waitFor();
-  // Au bout de la ligne : 36 h 30 prévues sur 30 h, 33 h pointées, et 6 h d'absence le samedi et le dimanche fermé : 15 h à récupérer.
+  await boss.getByTestId('planning-totals-head').getByText('à faire, puis cumul depuis le contrat').waitFor();
+  // Au bout de la ligne : la semaine (36 h 30 prévues sur les heures à faire, 15 h de plus) puis le cumul : 15 h à récupérer.
   const theoTotal = boss.locator('[data-week-total="Théo"]');
+  const theoLast = JSON.parse(psql(`select public._hours_week('${theoId}', '${lastWeek}')::text`));
   await theoTotal.getByText('36 h 30').waitFor();
+  await theoTotal.getByText(`/ ${hmTxt(theoLast.todo)} à faire`).waitFor();
+  await theoTotal.locator('[data-week-hint]').getByText('15 h de plus').waitFor();
   await theoTotal.getByText('pointé 33 h').waitFor();
   await theoTotal.locator('[data-counter]').getByText('+15 h', { exact: true }).waitFor();
   await theoTotal.locator('[data-counter-hint]').getByText('15 h à récupérer').waitFor();
   await boss.getByTestId('planning-totals-note').waitFor();
-  await boss.getByTestId('planning-hours').locator('[data-hours="Théo"]').getByText(`Compteur depuis le ${sinceTxt} : 0 h avant la semaine, +15 h à la fin.`).waitFor();
+  await boss.getByTestId('planning-hours').locator('[data-hours="Théo"]').getByText(`Cumul depuis le début du contrat (${sinceTxt}) : 0 h avant la semaine, +15 h à la fin.`).waitFor();
   await noOverflow(boss, 'planning et pointages');
   await shot(boss, '13zq-planning-pointages');
-  // La semaine prochaine, vide pour Théo : le gérant ajoute un service et voit le compteur bouger.
-  const hmTxt = (m) => { const a = Math.round(Math.abs(m)); const h = Math.floor(a / 60); const r = a % 60; return h === 0 && r > 0 ? `${r} min` : r === 0 ? `${h} h` : `${h} h ${String(r).padStart(2, '0')}`; };
-  const counterTxt = (m) => (Math.abs(m) < 15 ? '0 h' : `${m > 0 ? '+' : '−'}${hmTxt(m)}`);
+  // La semaine prochaine, vide pour Théo : le gérant ajoute un service et voit la semaine et le cumul bouger.
   const endNext = () => Number(psql(`select public._hours_week('${theoId}', '${nextWeek}') ->> 'balance_end'`));
+  const gapNext = () => Number(psql(`select public._hours_week('${theoId}', '${nextWeek}') ->> 'gap'`));
+  const weekTxt = (g) => (Math.abs(g) < 15 ? 'semaine juste' : g < 0 ? `ajoute ${hmTxt(g)}` : `retire ${hmTxt(g)}`);
   const e0 = endNext();
+  const g0 = gapNext();
   await boss.getByRole('button', { name: 'Semaine suivante' }).click();
   await boss.getByRole('button', { name: 'Semaine suivante' }).click();
   await theoTotal.locator('[data-counter]').getByText(counterTxt(e0), { exact: true }).waitFor();
-  if (e0 <= -15) await theoTotal.locator('[data-counter-hint]').getByText(`ajoute ${hmTxt(e0)}`).waitFor();
+  await theoTotal.locator('[data-week-hint]').getByText(weekTxt(g0)).waitFor();
   const tuesday = await boss.evaluate((w) => new Date(`${w}T12:00:00`).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' }), psql(`select '${nextWeek}'::date + 1`));
   await boss.getByRole('button', { name: `Ajouter un service pour Théo le ${tuesday}` }).click();
   await boss.fill('#shift-start', '11:00');
@@ -2779,7 +2785,9 @@ async function main() {
   await boss.getByRole('button', { name: 'Enregistrer' }).click();
   await see(boss, 'Service ajouté');
   assert.equal(endNext(), e0 + 420, 'sept heures de plus au compteur');
+  assert.equal(gapNext(), g0 + 420, 'sept heures de plus dans la semaine');
   await theoTotal.locator('[data-counter]').getByText(counterTxt(e0 + 420), { exact: true }).waitFor();
+  await theoTotal.locator('[data-week-hint]').getByText(weekTxt(g0 + 420)).waitFor();
   await theoTotal.getByText(/^7 h/).waitFor();
   await shot(boss, '13zq-planning-compteur');
   // Théo voit ses pointages et son compteur sur sa ligne, pas ceux des autres.
@@ -2792,7 +2800,44 @@ async function main() {
   assert.equal(await theo.locator('[data-week-total="Inès"]').count(), 0, "pas le compteur d'Inès");
   assert.equal(await theo.locator('table.week tbody tr', { has: theo.locator('th', { hasText: 'Inès' }) }).locator('[data-real]').count(), 0, "ni ses pointages");
   await noOverflow(theo, 'mon planning et mes pointages');
-  step("planning et pointages : chaque service passé montre ce qui a été pointé (à l'heure, en retard, pas pointé, hors planning, compté au planning un jour où personne n'a pointé) ; au bout de la ligne, les heures prévues et le compteur depuis son départ, en fin de semaine, qui bouge quand le gérant ajoute un service");
+  step("planning et pointages : chaque service passé montre ce qui a été pointé (à l'heure, en retard, pas pointé, hors planning) ; au bout de la ligne, la semaine en heures à faire (ajoute, retire) puis le cumul depuis le début du contrat, qui bougent quand le gérant ajoute un service");
+
+  // 13 vicies bis. Début du contrat (Équipe) et semaines d'école du calendrier du fichier en absences « Formation » (0049).
+  const fmtShort = (iso) => new Date(`${iso}T12:00:00Z`).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short', timeZone: 'UTC' }).replace(/^1 /, '1er ');
+  const school = plusD(w1, 7);
+  const cal = tb['Planning équipe'];
+  const calHead = cal.findIndex((r) => r[0] === 'Semaine du');
+  cal[calHead] = ['Semaine du', 'Au', 'Phase', 'Inès', 'Remarques'];
+  cal[calHead + 1] = [frD(w1), frD(plusD(w1, 6)), 'A – Test', 'Nuba', ''];
+  cal.push([frD(school), frD(plusD(school, 6)), 'A – Test', 'X école', '']);
+  gs.envoyerSiChangement();
+  const inesId = psql(`select id from public.profiles where email = 'ines@nuba.test'`);
+  assert.equal(psql(`select count(*) from public.leave_requests where profile_id = '${inesId}' and reason = 'formation' and status = 'approved'
+                     and start_date = '${school}' and end_date = '${plusD(school, 6)}' and sheet_key is not null`), '1', "la semaine d'école devient une formation");
+  await boss.goto(APP + '#/equipe');
+  await boss.locator('button.row', { hasText: 'Inès Durand' }).click();
+  await boss.fill('#m-cstart', school);
+  await boss.getByRole('button', { name: 'Enregistrer' }).click();
+  await see(boss, 'Fiche enregistrée');
+  assert.equal(psql(`select contract_start from public.profiles where id = '${inesId}'`), school, 'début du contrat enregistré');
+  await boss.goto(APP + '#/planning');
+  await boss.reload();
+  const inesTotal = boss.locator('[data-week-total="Inès"]');
+  await inesTotal.locator('[data-counter-hint]').getByText(`cumul à partir du ${fmtShort(school)}`).waitFor();
+  await boss.getByRole('button', { name: 'Semaine suivante' }).click();
+  await boss.getByRole('button', { name: 'Semaine suivante' }).click();
+  await inesWeek.locator('[data-away]').first().getByText('Formation').waitFor();
+  await inesTotal.getByText('/ 0 h à faire').waitFor();
+  await inesTotal.locator('[data-week-hint]').getByText('absence comptée').waitFor();
+  await inesTotal.locator('[data-counter-hint]').getByText('à jour').waitFor();
+  await noOverflow(boss, "semaine d'école");
+  await shot(boss, '13zr-planning-formation');
+  // Retirée du calendrier, la formation disparaît ; le début du contrat se vide.
+  cal.pop();
+  gs.envoyerSiChangement();
+  assert.equal(psql(`select count(*) from public.leave_requests where profile_id = '${inesId}' and sheet_key is not null`), '0', 'retirée avec le fichier');
+  psql(`update public.profiles set contract_start = null where id = '${inesId}'`);
+  step("début du contrat dans la fiche, et semaines d'école du calendrier du fichier en absences « Formation » : rien à faire cette semaine-là, le cumul ne bouge pas");
 
   // 14. Le gérant désactive Théo : il perd l'accès.
   await boss.goto(APP + '#/equipe');

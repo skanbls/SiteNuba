@@ -95,6 +95,8 @@ function MemberSheet({ member, self, areas: oldAreas, folder: oldFolder, onClose
   const [contract, setContract] = useState<Contract>(old?.contract ?? 'cdi');
   const [hours, setHours] = useState(String(old?.weekly_hours ?? 35));
   const [days, setDays] = useState(String(old?.work_days ?? 5));
+  const [cStart, setCStart] = useState(old?.contract_start ?? '');
+  const [cEnd, setCEnd] = useState(old?.contract_end ?? '');
   const [pin, setPin] = useState('');
   const [areas, setAreas] = useState<Area[]>(oldAreas);
   const [folder, setFolder] = useState(oldFolder);
@@ -125,6 +127,10 @@ function MemberSheet({ member, self, areas: oldAreas, folder: oldFolder, onClose
     const row: Record<string, unknown> = { first_name: first, last_name: last, email: email.trim() || null, role, job, contract, weekly_hours: h };
     // Jours travaillés (0045) : envoyés seulement s'ils changent, pour qu'une fiche s'enregistre aussi avant la mise à jour.
     if (Number(days) !== (old?.work_days ?? 5)) row.work_days = Number(days);
+    // Dates du contrat (0049), envoyées elles aussi seulement si elles changent.
+    if (cStart && cEnd && cEnd < cStart) return setErr('La fin du contrat vient avant son début.');
+    if (cStart !== (old?.contract_start ?? '')) row.contract_start = cStart || null;
+    if (cEnd !== (old?.contract_end ?? '')) row.contract_end = cEnd || null;
     setBusy(true);
     setErr('');
     const saved = id
@@ -195,6 +201,16 @@ function MemberSheet({ member, self, areas: oldAreas, folder: oldFolder, onClose
               {[1, 2, 3, 4, 5, 6].map((n) => (<option key={n} value={n}>{n} jour{n > 1 ? 's' : ''}</option>))}
             </select>
           </Field>
+        )}
+        {contract !== 'extra' && (
+          <div className="two">
+            <Field label="Début du contrat" hint="Le compteur d'heures part de ce jour.">
+              <input className="in" id="m-cstart" type="date" value={cStart} onChange={(e) => setCStart(e.target.value)} />
+            </Field>
+            <Field label="Fin du contrat" hint="Pour un CDD. Après, plus rien ne compte.">
+              <input className="in" id="m-cend" type="date" value={cEnd} onChange={(e) => setCEnd(e.target.value)} />
+            </Field>
+          </div>
         )}
         {role === 'responsable' && (
           <div className="field">

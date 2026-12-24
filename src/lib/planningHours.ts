@@ -1,6 +1,7 @@
 /**
  * Planning comparé aux pointages, compteur d'heures au bout de chaque ligne (migration 0047), comme sur Skello.
  * La base rend la semaine de chacun (planning_hours) ; ici, la mise en face des services et des pointages, et les mots.
+ * Depuis la 0049 : la semaine se lit en heures à faire (contrat moins absences), le cumul part du début du contrat.
  */
 import { hm } from './hourBank';
 
@@ -9,27 +10,30 @@ export interface WeekEntry {
   /** Minutes de pause. */
   pause: number; on_break: boolean;
 }
-/** Un jour : minutes prévues (pause du planning déduite), pointées, part d'absence ; `clocked` : quelqu'un de l'équipe a pointé. */
-export interface WeekDay { day: string; planned: number; worked: number; credit: number; clocked?: boolean }
+/** Un jour : minutes prévues (pause du planning déduite), pointées, part d'absence. */
+export interface WeekDay { day: string; planned: number; worked: number; credit: number }
 export interface PersonWeek {
   profile_id: string;
   /** Pas de compteur pour le gérant, un extra ou un contrat à 0 h. */
   tracked: boolean;
-  /** Le compteur a commencé avant la fin de cette semaine. */
+  /** Le compteur a commencé avant la fin de cette semaine (et le contrat n'était pas fini avant elle). */
   started: boolean;
+  /** Départ du cumul : le début du contrat, jamais avant le départ réglé dans Pointeuse. */
   start_on: string | null; contract: string; weekly_hours: number;
+  /** Fin du contrat (CDD) ; `ended` : fini avant cette semaine (0049). */
+  contract_end?: string | null; ended?: boolean;
   /** Minutes : contrat, prévu au planning, pointé (pauses déduites). */
   expected: number; planned: number; worked: number;
-  /** Absences comptées, écart de la semaine, compteur avant la semaine et en fin de semaine si le planning est suivi. */
+  /** Absences comptées, écart de la semaine, cumul avant la semaine et en fin de semaine si le planning est suivi. */
   credit?: number; gap?: number; balance_start?: number; adjust_in?: number; balance_end?: number;
-  /** Minutes comptées d'après le planning cette semaine : jours passés où personne n'a pointé (0048). */
-  from_plan?: number;
+  /** Heures à faire cette semaine : contrat moins absences comptées (0049). */
+  todo?: number;
   days: WeekDay[];
   entries: WeekEntry[];
 }
 export interface PlanningHours {
   week: string; today: string; all: boolean;
-  /** Départ du compteur d'heures (réglage de Pointeuse), depuis la 0048. */
+  /** Départ du compteur d'heures (réglage de Pointeuse) : aucun cumul ne part avant (0048). */
   start_on?: string | null;
   people: PersonWeek[];
 }
@@ -37,9 +41,9 @@ export interface PlanningHours {
 type ShiftLike = { id: string; profile_id: string; starts_at: string; ends_at: string };
 export type RealTone = 'ok' | 'warn' | 'bad' | 'info';
 export interface Real {
-  status: 'ok' | 'late' | 'early' | 'over' | 'mixed' | 'missing' | 'waiting' | 'open' | 'planned';
+  status: 'ok' | 'late' | 'early' | 'over' | 'mixed' | 'missing' | 'waiting' | 'open';
   tone: RealTone;
-  /** Ce qu'affiche la case : « 11:02 – 18:01 », « Pas pointé », « Compté au planning », « En service depuis 11:03 ». */
+  /** Ce qu'affiche la case : « 11:02 – 18:01 », « Pas pointé », « En service depuis 11:03 ». */
   text: string;
   /** Le détail : « retard 12 min », « parti 20 min plus tôt », « +30 min ». */
   note: string;
@@ -67,21 +71,10 @@ export function shiftWorkMs(s: { starts_at: string; ends_at: string; note?: stri
 }
 
 /**
- * Les jours passés comptés d'après le planning, par personne (« id|jour ») : personne de l'équipe n'a pointé ce jour-là
- * (pointeuse pas encore utilisée) et ce n'était pas un jour d'absence entière.
- */
-export function planDays(people: PersonWeek[], today: string): Set<string> {
-  const out = new Set<string>();
-  for (const p of people) for (const d of p.days ?? []) if (d.clocked === false && d.day < today && d.credit < 1) out.add(`${p.profile_id}|${d.day}`);
-  return out;
-}
-
-/**
  * Met chaque pointage en face du service de la même personne qu'il recouvre le plus (ou du plus proche, à deux heures
- * près) ; les autres sont « hors planning ». Un service passé sans pointage : « Pas pointé », ou « Compté au planning »
- * un jour où personne n'a pointé (`fromPlan`, clés « id|jour » de planDays).
+ * près) ; les autres sont « hors planning ». Un service passé sans pointage : « Pas pointé » (il manque au compteur).
  */
-export function matchShifts(shifts: ShiftLike[], entries: WeekEntry[], now: number, fromPlan?: Set<string>): { byShift: Map<string, Real>; extra: WeekEntry[] } {
+export function matchShifts(shifts: ShiftLike[], entries: WeekEntry[], now: number): { byShift: Map<string, Real>; extra: WeekEntry[] } {
   const mine = [...shifts].sort((a, b) => a.starts_at.localeCompare(b.starts_at));
   const given = new Map<string, WeekEntry[]>();
   const extra: WeekEntry[] = [];
@@ -111,8 +104,7 @@ export function matchShifts(shifts: ShiftLike[], entries: WeekEntry[], now: numb
     const s0 = ms(s.starts_at);
     const s1 = ms(s.ends_at);
     if (list.length === 0) {
-      if (now >= s1 && fromPlan?.has(`${s.profile_id}|${serviceDay(s.starts_at)}`)) byShift.set(s.id, { status: 'planned', tone: 'info', text: 'Compté au planning', note: '', entries: [] });
-      else if (now >= s1) byShift.set(s.id, { status: 'missing', tone: 'bad', text: 'Pas pointé', note: '', entries: [] });
+      if (now >= s1) byShift.set(s.id, { status: 'missing', tone: 'bad', text: 'Pas pointé', note: '', entries: [] });
       else if (now >= s0 + LATE_MIN * 60000) byShift.set(s.id, { status: 'waiting', tone: 'warn', text: 'Pas encore pointé', note: `retard ${hm(mins(now, s0))}`, entries: [] });
       continue;
     }
@@ -152,33 +144,59 @@ export function signed(min: number): string {
   return `${min > 0 ? '+' : '−'}${hm(min)}`;
 }
 
-/**
- * Le bout de la ligne : le compteur en fin de semaine, si le planning est suivi, et ce qu'il faut faire.
- * Semaine en cours ou à venir : « ajoute 2 h » ou « retire 1 h 30 » ; semaine passée : « à rattraper », « à récupérer ».
- */
-export function counterEnd(p: PersonWeek, week: string, today: string): { value: string; hint: string; tone: 'ok' | 'warn' | 'info' } | null {
-  if (!p.tracked) return null;
-  if (!p.started || p.balance_end === undefined) {
-    return p.start_on ? { value: '', hint: `compteur à partir du ${frDay(p.start_on)}`, tone: 'info' } : null;
-  }
-  const end = p.balance_end;
-  const past = addDays(week, 7) <= today;
-  if (Math.abs(end) < 15) return { value: signed(0), hint: 'à jour', tone: 'ok' };
-  if (end < 0) return { value: signed(end), hint: past ? `${hm(end)} à rattraper` : `ajoute ${hm(end)}`, tone: 'warn' };
-  return { value: signed(end), hint: past ? `${hm(end)} à récupérer` : `retire ${hm(end)}`, tone: 'info' };
+export type Tone = 'ok' | 'warn' | 'info';
+
+/** Heures à faire dans la semaine : le contrat moins les absences comptées (formation, congés, fermeture). Minutes. */
+export function todoOf(p: PersonWeek): number {
+  return p.todo ?? Math.max(0, p.expected - (p.credit ?? 0));
 }
 
 /**
- * Une phrase pour les détails : « Compteur depuis le 1er déc. : +1 h avant la semaine, −2 h à la fin si le planning est
- * suivi. »
+ * La semaine, en heures à faire : ce que le planning (et les pointages des jours passés) donne par rapport au contrat
+ * moins les absences. Semaine en cours ou à venir : « ajoute 2 h », « retire 1 h 30 » ; passée : « 2 h de moins ».
+ */
+export function weekHint(p: PersonWeek, week: string, today: string): { text: string; tone: Tone } | null {
+  if (!p.tracked || !p.started || p.gap === undefined) return null;
+  const past = addDays(week, 7) <= today;
+  if (todoOf(p) === 0 && (p.credit ?? 0) > 0 && p.planned === 0 && p.worked === 0) return { text: 'absence comptée', tone: 'ok' };
+  if (Math.abs(p.gap) < 15) return { text: 'semaine juste', tone: 'ok' };
+  if (p.gap < 0) return { text: past ? `${hm(p.gap)} de moins` : `ajoute ${hm(p.gap)}`, tone: 'warn' };
+  return { text: past ? `${hm(p.gap)} de plus` : `retire ${hm(p.gap)}`, tone: 'info' };
+}
+
+/**
+ * Le cumul depuis le début du contrat, en fin de semaine (si le planning est suivi) : « 15 h à récupérer »,
+ * « 3 h à rattraper », « à jour ».
+ */
+export function counterEnd(p: PersonWeek): { value: string; hint: string; tone: Tone } | null {
+  if (!p.tracked) return null;
+  if (p.ended) return { value: '', hint: 'contrat terminé', tone: 'info' };
+  if (!p.started || p.balance_end === undefined) {
+    return p.start_on ? { value: '', hint: `cumul à partir du ${frDay(p.start_on)}`, tone: 'info' } : null;
+  }
+  const end = p.balance_end;
+  if (Math.abs(end) < 15) return { value: signed(0), hint: 'à jour', tone: 'ok' };
+  if (end < 0) return { value: signed(end), hint: `${hm(end)} à rattraper`, tone: 'warn' };
+  return { value: signed(end), hint: `${hm(end)} à récupérer`, tone: 'info' };
+}
+
+/**
+ * Une phrase pour les détails : « Cumul depuis le début du contrat (1er déc.) : +1 h avant la semaine, −2 h à la fin si
+ * le planning est suivi. »
  */
 export function counterLine(p: PersonWeek, week: string, today: string): string {
   if (!p.tracked || !p.started || p.balance_start === undefined || p.balance_end === undefined) return '';
   const past = addDays(week, 7) <= today;
   const adj = p.adjust_in ? ` (dont ${signed(p.adjust_in)} d'ajustement)` : '';
-  const plan = p.from_plan ? ` ${hm(p.from_plan)} comptées d'après le planning (personne n'a pointé ces jours-là).` : '';
-  const since = p.start_on ? ` depuis le ${frDay(p.start_on)}` : '';
-  return `Compteur${since} : ${signed(p.balance_start)} avant la semaine, ${signed(p.balance_end)} ${past ? 'à la fin' : 'à la fin si le planning est suivi'}${adj}.${plan}`;
+  const since = p.start_on ? ` (${frDay(p.start_on)})` : '';
+  return `Cumul depuis le début du contrat${since} : ${signed(p.balance_start)} avant la semaine, ${signed(p.balance_end)} ${past ? 'à la fin' : 'à la fin si le planning est suivi'}${adj}.`;
+}
+
+/** « 30 h à faire, 5 h d'absence comptées ». */
+export function todoLine(p: PersonWeek): string {
+  if (!p.tracked || !p.started) return '';
+  const c = p.credit ?? 0;
+  return `${hm(todoOf(p))} à faire${c > 0 ? `, ${hm(c)} d'absence comptées` : ''}`;
 }
 
 function addDays(day: string, n: number): string {

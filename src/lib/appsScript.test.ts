@@ -439,6 +439,10 @@ describe('script Google des mercuriales', () => {
     expect(at('Léa TEST', day(w4, 1))).toEqual(['09:00-17:00|Cuisine|pause 30 min']);   // la semaine B continue sans calendrier
     expect(p.shifts.filter((x) => x.day < w1)).toEqual([]);
     expect(p.shifts.some((x) => x.name.startsWith('Inconnu'))).toBe(false);
+    // 0049 : la semaine d'école du calendrier part en absence « Formation », avec le début du calendrier.
+    const q = out.body.p_payload as { calendar_from: string; absences: unknown[] };
+    expect(q.calendar_from).toBe(w1);
+    expect(q.absences).toEqual([{ name: 'Sam', from: w2, to: day(w2, 6), reason: 'formation', note: 'école' }]);
   });
 
   it('remplit « Saisie hebdo » avec les fermetures de caisse, sans écraser une saisie à la main', () => {

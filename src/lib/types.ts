@@ -14,6 +14,9 @@ export interface Profile {
   weekly_hours: number;
   /** Jours travaillés par semaine (migration 0045) : une absence compte pour heures ÷ jours. */
   work_days?: number;
+  /** Début et fin du contrat (0049) : le cumul d'heures part du début, rien ne compte après la fin. AAAA-MM-JJ. */
+  contract_start?: string | null;
+  contract_end?: string | null;
   active: boolean;
   /** A choisi (ou reçu) un code PIN pour l'iPad partagé. */
   has_pin: boolean;

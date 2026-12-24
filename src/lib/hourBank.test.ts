@@ -34,6 +34,5 @@ describe('compteur d\'heures', () => {
   it('compte la semaine en cours', () => {
     expect(weekProgress({ week: '2026-12-21', worked: 1200, credit: 420, expected: 2100, left: 480 })).toEqual({ done: 1620, pct: 77 });
     expect(weekProgress({ week: '2026-12-21', worked: 2400, credit: 0, expected: 2100, left: 0 }).pct).toBe(100);
-    expect(weekProgress({ week: '2026-12-21', worked: 600, planned: 840, credit: 420, expected: 2100, left: 240 })).toEqual({ done: 1860, pct: 89 });
   });
 });

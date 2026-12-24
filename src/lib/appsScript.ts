@@ -718,7 +718,7 @@ function nubaPlanning_(ss, aujourdhui) {
   var sh = ss.getSheetByName('Planning équipe');
   if (!sh) return null;
   var d = sh.getDataRange().getDisplayValues();
-  var fermeture = {}, types = [], calendrier = {};
+  var fermeture = {}, types = [], calendrier = {}, absences = [], debutCalendrier = '';
   for (var i = 0; i < d.length; i++) {
     var a = String(d[i][0] || '').trim();
     // Horaires d'ouverture : la première ligne après les titres des jours donne l'heure de fermeture.
@@ -763,7 +763,7 @@ function nubaPlanning_(ss, aujourdhui) {
       var personnes = [];
       tc.forEach(function (c, k) {
         var n = nubaSansAccent_(c);
-        if (k > Math.max(cPhase, 1) && n && !/^(au|phase|prod|jours|remarque|ferie)/.test(n) && n.split(' ').length <= 2) personnes.push({ col: k, cle: n.split(' ')[0] });
+        if (k > Math.max(cPhase, 1) && n && !/^(au|phase|prod|jours|remarque|ferie)/.test(n) && n.split(' ').length <= 2) personnes.push({ col: k, cle: n.split(' ')[0], nom: String(c).trim() });
       });
       for (var w = i + 1; w < d.length; w++) {
         var lundi = nubaDateIso_(d[w][0]);
@@ -771,6 +771,14 @@ function nubaPlanning_(ss, aujourdhui) {
         var phase = cPhase === -1 ? '' : String(d[w][cPhase] || '');
         var lp = /(?:^|→\\s*)([A-Z])(?=\\s*(?:[–—-]|\\(|$))/.exec(phase.trim());
         calendrier[lundi] = { lettre: lp ? lp[1] : '', absents: personnes.filter(function (p) { return /^x\\b/i.test(String(d[w][p.col] || '').trim()); }).map(function (p) { return p.cle; }) };
+        if (!debutCalendrier || lundi < debutCalendrier) debutCalendrier = lundi;
+        // « X école », « X examens », « X formation » : la semaine devient une absence « Formation » dans l'appli (0049).
+        personnes.forEach(function (p) {
+          var t = String(d[w][p.col] || '').trim();
+          if (/^x\\b/i.test(t) && /ecole|formation|cours|cfa|examen/.test(nubaSansAccent_(t))) {
+            absences.push({ name: p.nom, from: lundi, to: nubaJourPlus_(lundi, 6), reason: 'formation', note: t.replace(/^x\\s*/i, '').replace(/^\\((.*)\\)$/, '$1').trim() });
+          }
+        });
       }
     }
   }
@@ -793,7 +801,9 @@ function nubaPlanning_(ss, aujourdhui) {
       });
     });
   }
-  return { brand: 'planning', file: ss.getName(), from: aujourdhui, to: nubaJourPlus_(aujourdhui, NUBA_HORIZON - 1), shifts: shifts };
+  var plan = { brand: 'planning', file: ss.getName(), from: aujourdhui, to: nubaJourPlus_(aujourdhui, NUBA_HORIZON - 1), shifts: shifts };
+  if (debutCalendrier) { plan.calendar_from = debutCalendrier; plan.absences = absences; }
+  return plan;
 }
 
 function nubaPlanningEnvoyer_(props, force) {
