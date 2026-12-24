@@ -4,7 +4,7 @@ import { Icon } from '../components/Icon';
 import { Avatar, Field, Layout, Loading, Section, Sheet, Spinner, useToast } from '../components/ui';
 import { useLeaves, usePlanningHours, useRefresh, useShifts, useSites, useSwaps, useTeam } from '../lib/data';
 import { hm } from '../lib/hourBank';
-import { counterEnd, counterLine, matchShifts, serviceDay, type PersonWeek, type Real, type WeekEntry } from '../lib/planningHours';
+import { counterEnd, counterLine, frDay, matchShifts, planDays, serviceDay, shiftWorkMs, type PersonWeek, type Real, type WeekEntry } from '../lib/planningHours';
 import { useMe, useSession } from '../lib/session';
 import { frError, supabase } from '../lib/supabase';
 import { addDays, dayKey, fmtDateShort, fmtDur, fmtTime, shiftRange, timeInput, weekStart } from '../lib/time';
@@ -14,7 +14,8 @@ import { useCan } from '../lib/rights';
 const AREAS = ['Salle', 'Bar', 'Cuisine'];
 const DAYS = ['Lun', 'Mar', 'Mer', 'Jeu', 'Ven', 'Sam', 'Dim'];
 const areaClass = (a: string) => ({ salle: 'a-salle', bar: 'a-bar', cuisine: 'a-cuisine' } as Record<string, string>)[a.trim().toLowerCase()] ?? 'a-autre';
-const shiftMs = (s: Pick<Shift, 'starts_at' | 'ends_at'>) => new Date(s.ends_at).getTime() - new Date(s.starts_at).getTime();
+/** Durée de travail d'un service : la pause notée (« pause 30 min ») est déduite, comme dans le fichier du planning. */
+const shiftMs = (s: Pick<Shift, 'starts_at' | 'ends_at' | 'note'>) => shiftWorkMs(s);
 const hours = (h: number) => String(h).replace('.', ',');
 /** Service décrit en une ligne : ven. 20 nov., 18:00 – 01:00, Salle. */
 const shiftLine = (s: Pick<Shift, 'starts_at' | 'ends_at' | 'area'>) =>
@@ -69,8 +70,10 @@ export default function Planning() {
     const byShift = new Map<string, Real>();
     const extra = new Map<string, WeekEntry[]>();
     const now = Date.now();
+    // 0048 : un jour passé où personne n'a pointé, le planning compte (« Compté au planning » plutôt que « Pas pointé »).
+    const fromPlan = planDays(hd?.people ?? [], hd?.today ?? dayKey(new Date()));
     for (const h of hd?.people ?? []) {
-      const r = matchShifts(list.filter((s) => s.profile_id === h.profile_id), h.entries, now);
+      const r = matchShifts(list.filter((s) => s.profile_id === h.profile_id), h.entries, now, fromPlan);
       r.byShift.forEach((v, k) => byShift.set(k, v));
       for (const e of r.extra) {
         const k = `${h.profile_id}|${serviceDay(e.clock_in)}`;
@@ -81,6 +84,7 @@ export default function Planning() {
   }, [hd, list]);
   const showTotals = !!hd && hd.people.some((h) => people.get(h.profile_id)?.on_planning !== false);
   const today = hd?.today ?? todayKey;
+  const since = hd?.start_on ? `depuis le ${frDay(hd.start_on)}` : '';
 
   const [editing, setEditing] = useState<Editing>(null);
   const [leaveSheet, setLeaveSheet] = useState(false);
@@ -270,7 +274,7 @@ export default function Planning() {
               <tr>
                 <th></th>
                 {days.map((d, i) => (<th key={i} className={dayKey(d) === todayKey ? 'today' : undefined}>{DAYS[i]} {d.getDate()}</th>))}
-                {showTotals && <th className="tot">Semaine</th>}
+                {showTotals && <th className="tot" data-testid="planning-totals-head">Semaine{since && <small>compteur {since}</small>}</th>}
               </tr>
             </thead>
             <tbody>
@@ -325,7 +329,7 @@ export default function Planning() {
           <p className="note" data-testid="planning-hidden-note">{hiddenCount === 1 ? '1 personne est masquée' : `${hiddenCount} personnes sont masquées`} du planning. Touche « Qui afficher » pour changer.</p>
         )}
         {showTotals && (
-          <p className="note" data-testid="planning-totals-note">Au bout de chaque ligne : les heures prévues cette semaine sur celles du contrat, puis le compteur d'heures en fin de semaine si le planning est suivi (heures pointées les jours passés, services prévus ensuite). « Ajoute 2 h » : il manque des heures ; « retire 1 h » : il y en a trop. Sous chaque service passé, les heures pointées : en vert à l'heure, en orange un retard ou un départ avant l'heure, en rouge pas pointé.</p>
+          <p className="note" data-testid="planning-totals-note">Au bout de chaque ligne : les heures prévues cette semaine sur celles du contrat (pauses déduites), puis le compteur d'heures {since || 'depuis son départ'}, en fin de semaine si le planning est suivi : heures pointées les jours passés (un jour où personne n'a pointé, les heures du planning), services prévus ensuite. « Ajoute 2 h » : il manque des heures ; « retire 1 h » : il y en a trop. Sous chaque service passé, les heures pointées : en vert à l'heure, en orange un retard ou un départ avant l'heure, en rouge pas pointé.</p>
         )}
         {editor && <p className="note">Touche une case vide pour ajouter un service, ou un service pour le modifier. Pour une coupure, touche le petit « + » sous le premier service, ou « Ajouter une coupure » en créant le service.</p>}
         {list.some((s) => s.source === 'sheet') && (
@@ -726,12 +730,12 @@ function WhoSheet({ team, onClose }: { team: Profile[]; onClose: () => void }) {
   );
 }
 
-/* ---------- Le bout de la ligne : prévu sur contrat, compteur en fin de semaine (0047) ---------- */
+/* ---------- Le bout de la ligne : prévu sur contrat, compteur depuis son départ en fin de semaine (0047, 0048) ---------- */
 function WeekTotal({ h, name, week, today }: { h: PersonWeek | undefined; name: string; week: string; today: string }) {
   if (!h) return <td className="tot" />;
   const ce = counterEnd(h, week, today);
   const label = [`${name} : ${hm(h.planned)} prévues`, h.tracked ? `sur ${hm(h.expected)}` : '', h.worked > 0 ? `${hm(h.worked)} pointées` : '',
-    ce?.value ? `compteur en fin de semaine ${ce.value}, ${ce.hint}` : ce?.hint ?? ''].filter(Boolean).join(', ');
+    ce?.value ? `compteur${h.start_on ? ` depuis le ${frDay(h.start_on)}` : ''} en fin de semaine ${ce.value}, ${ce.hint}` : ce?.hint ?? ''].filter(Boolean).join(', ');
   return (
     <td className="tot" data-week-total={name} aria-label={label}>
       <span className="t num">{hm(h.planned)}{h.tracked && <small> / {hm(h.expected)}</small>}</span>

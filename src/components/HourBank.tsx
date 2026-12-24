@@ -11,9 +11,9 @@ const weekOf = (d: string) => `Semaine du ${fromDayKey(d).toLocaleDateString('fr
 const missing = (e: unknown) => /function|schema cache|does not exist/i.test(String((e as Error)?.message ?? e));
 const hours = (n: number) => `${String(n).replace('.', ',')} h`;
 
-/** « 30 h pointées + 7 h d'absence sur 35 h ». */
+/** « 30 h pointées + 7 h au planning + 7 h d'absence sur 35 h ». */
 function detail(w: HourWeek | HourCurrent) {
-  return `${hm(w.worked)} pointées${w.credit ? ` + ${hm(w.credit)} d'absence` : ''} sur ${hm(w.expected)}`;
+  return `${hm(w.worked)} pointées${w.planned ? ` + ${hm(w.planned)} au planning` : ''}${w.credit ? ` + ${hm(w.credit)} d'absence` : ''} sur ${hm(w.expected)}`;
 }
 
 function Balance({ b }: { b: HourBank }) {
@@ -79,7 +79,7 @@ export function MyHourBank() {
         ))}
       </div>
       {weeks.length > 4 && <button type="button" className="link" style={{ alignSelf: 'flex-start' }} onClick={() => setAll(!all)}>{all ? 'Moins de semaines' : 'Toutes les semaines'}</button>}
-      <p className="note">Chaque semaine, du lundi au dimanche : tes heures pointées (pauses déduites) et tes absences acceptées sont comparées à ton contrat. Une journée d'absence compte pour {hm((b.weekly_hours * 60) / Math.max(1, b.work_days))} ; la récupération ne compte pas, elle utilise tes heures à récupérer. Un pointage oublié ? Demande au gérant de le corriger.</p>
+      <p className="note">Chaque semaine, du lundi au dimanche : tes heures pointées (pauses déduites) et tes absences acceptées sont comparées à ton contrat. Un jour où personne n'a pointé (pointeuse pas encore utilisée), ce sont les heures du planning qui comptent (« au planning »). Une journée d'absence compte pour {hm((b.weekly_hours * 60) / Math.max(1, b.work_days))} ; la récupération ne compte pas, elle utilise tes heures à récupérer. Un pointage oublié ? Demande au gérant de le corriger.</p>
     </Section>
   );
 }
@@ -102,7 +102,7 @@ export function TeamHourBank() {
               <div className="row" key={p.profile_id} data-bank={p.first_name}>
                 <span className="grow">
                   <span className="t">{p.first_name} {p.last_name}</span>
-                  <span className="sub">{p.current ? `Cette semaine : ${hm(p.current.worked + p.current.credit)} sur ${hm(p.current.expected)}` : p.started ? `${hours(p.weekly_hours)} par semaine` : `Démarre le ${longDate(p.start_on ?? t.start_on)}`}</span>
+                  <span className="sub">{p.current ? `Cette semaine : ${hm(weekProgress(p.current).done)} sur ${hm(p.current.expected)}` : p.started ? `${hours(p.weekly_hours)} par semaine` : `Démarre le ${longDate(p.start_on ?? t.start_on)}`}</span>
                 </span>
                 <span className="end">
                   <Balance b={p} />

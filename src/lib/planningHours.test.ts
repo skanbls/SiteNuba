@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { counterEnd, counterLine, matchShifts, serviceDay, signed, type PersonWeek, type WeekEntry } from './planningHours';
+import { counterEnd, counterLine, frDay, matchShifts, notedPause, planDays, serviceDay, shiftWorkMs, signed, type PersonWeek, type WeekEntry } from './planningHours';
 
 // Heures locales de l'appareil, pour que les textes (« 11:02 ») ne dépendent pas du fuseau de la machine de test.
 const at = (day: number, h: number, m = 0) => new Date(2026, 10, day, h, m).toISOString();
@@ -71,7 +71,37 @@ describe('compteur au bout de la ligne (0047)', () => {
     expect(signed(0)).toBe('0 h');
     expect(signed(-75)).toBe('−1 h 15');
     expect(counterLine({ ...base, adjust_in: 60 }, '2026-11-16', '2026-11-18'))
-      .toBe("Compteur : +30 min avant la semaine, −1 h 30 à la fin si le planning est suivi (dont +1 h d'ajustement).");
-    expect(counterLine(base, '2026-11-09', '2026-11-18')).toBe('Compteur : +30 min avant la semaine, −1 h 30 à la fin.');
+      .toBe("Compteur depuis le 2 nov. : +30 min avant la semaine, −1 h 30 à la fin si le planning est suivi (dont +1 h d'ajustement).");
+    expect(counterLine(base, '2026-11-09', '2026-11-18')).toBe('Compteur depuis le 2 nov. : +30 min avant la semaine, −1 h 30 à la fin.');
+    expect(counterLine({ ...base, start_on: '2026-12-01', from_plan: 840 }, '2026-11-09', '2026-11-18'))
+      .toBe("Compteur depuis le 1er déc. : +30 min avant la semaine, −1 h 30 à la fin. 14 h comptées d'après le planning (personne n'a pointé ces jours-là).");
+  });
+});
+
+describe('compteur depuis le départ (0048)', () => {
+  it('écrit le départ comme on le dit', () => {
+    expect(frDay('2026-12-01')).toBe('1er déc.');
+    expect(frDay('2026-12-15')).toBe('15 déc.');
+  });
+
+  it('déduit la pause notée dans le service', () => {
+    expect(notedPause('pause 30 min · mise en place')).toBe(30);
+    expect(notedPause('Pause 45 min')).toBe(45);
+    expect(notedPause('')).toBe(0);
+    expect(notedPause(null)).toBe(0);
+    expect(shiftWorkMs({ starts_at: '2026-12-01T08:00:00Z', ends_at: '2026-12-01T16:30:00Z', note: 'pause 30 min' })).toBe(8 * 3_600_000);
+    expect(shiftWorkMs({ starts_at: '2026-12-01T08:00:00Z', ends_at: '2026-12-01T16:30:00Z' })).toBe(8.5 * 3_600_000);
+  });
+
+  it('un jour où personne n\'a pointé : le service compte d\'après le planning', () => {
+    const day = (d: number, clocked: boolean, credit = 0) => ({ day: `2026-11-${d}`, planned: 420, worked: 0, credit, clocked });
+    const p: PersonWeek = { profile_id: 'lina', tracked: true, started: true, start_on: '2026-11-02', contract: 'cdi', weekly_hours: 35,
+      expected: 2100, planned: 2100, worked: 0, days: [day(17, true), day(18, false), day(19, false, 1), day(20, false)], entries: [] };
+    const set = planDays([p], '2026-11-20');
+    expect([...set]).toEqual(['lina|2026-11-18']);   // pas le jour d'absence, pas aujourd'hui
+    const now = new Date(2026, 10, 20, 12, 0).getTime();
+    const { byShift } = matchShifts([shift('mar', 17, 11, 18), shift('mer', 18, 11, 18)], [], now, set);
+    expect(byShift.get('mar')).toMatchObject({ status: 'missing', text: 'Pas pointé' });
+    expect(byShift.get('mer')).toMatchObject({ status: 'planned', tone: 'info', text: 'Compté au planning' });
   });
 });

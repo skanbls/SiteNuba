@@ -259,6 +259,7 @@ fieldset.split .btn { justify-self: start; }
 .week td.tot .t small { font-weight: 400; color: var(--ink-2); }
 .week td.tot .pill { display: inline-block; margin-top: 4px; }
 .week td.tot .hint { display: block; color: var(--ink-2); font-size: 11px; margin-top: 2px; }
+.week th.tot small { display: block; font-weight: 400; font-size: 11px; color: var(--ink-2); text-transform: none; letter-spacing: 0; }
 .week .off.away { background: var(--warn-soft); color: var(--warn); border-radius: 6px; font-weight: 600; font-size: 12px; margin-bottom: 4px; }
 .tag { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; color: var(--ink-2); }
 .tag::before { content: ''; width: 8px; height: 8px; border-radius: 3px; background: var(--c, var(--ink-3)); }

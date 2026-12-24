@@ -9,7 +9,8 @@ export interface WeekEntry {
   /** Minutes de pause. */
   pause: number; on_break: boolean;
 }
-export interface WeekDay { day: string; planned: number; worked: number; credit: number }
+/** Un jour : minutes prévues (pause du planning déduite), pointées, part d'absence ; `clocked` : quelqu'un de l'équipe a pointé. */
+export interface WeekDay { day: string; planned: number; worked: number; credit: number; clocked?: boolean }
 export interface PersonWeek {
   profile_id: string;
   /** Pas de compteur pour le gérant, un extra ou un contrat à 0 h. */
@@ -21,17 +22,24 @@ export interface PersonWeek {
   expected: number; planned: number; worked: number;
   /** Absences comptées, écart de la semaine, compteur avant la semaine et en fin de semaine si le planning est suivi. */
   credit?: number; gap?: number; balance_start?: number; adjust_in?: number; balance_end?: number;
+  /** Minutes comptées d'après le planning cette semaine : jours passés où personne n'a pointé (0048). */
+  from_plan?: number;
   days: WeekDay[];
   entries: WeekEntry[];
 }
-export interface PlanningHours { week: string; today: string; all: boolean; people: PersonWeek[] }
+export interface PlanningHours {
+  week: string; today: string; all: boolean;
+  /** Départ du compteur d'heures (réglage de Pointeuse), depuis la 0048. */
+  start_on?: string | null;
+  people: PersonWeek[];
+}
 
 type ShiftLike = { id: string; profile_id: string; starts_at: string; ends_at: string };
 export type RealTone = 'ok' | 'warn' | 'bad' | 'info';
 export interface Real {
-  status: 'ok' | 'late' | 'early' | 'over' | 'mixed' | 'missing' | 'waiting' | 'open';
+  status: 'ok' | 'late' | 'early' | 'over' | 'mixed' | 'missing' | 'waiting' | 'open' | 'planned';
   tone: RealTone;
-  /** Ce qu'affiche la case : « 11:02 – 18:01 », « Pas pointé », « En service depuis 11:03 ». */
+  /** Ce qu'affiche la case : « 11:02 – 18:01 », « Pas pointé », « Compté au planning », « En service depuis 11:03 ». */
   text: string;
   /** Le détail : « retard 12 min », « parti 20 min plus tôt », « +30 min ». */
   note: string;
@@ -47,11 +55,33 @@ const time = (iso: string) => new Date(iso).toLocaleTimeString('fr-FR', { hour: 
 const mins = (a: number, b: number) => Math.round((a - b) / 60000);
 const overlap = (a0: number, a1: number, b0: number, b1: number) => Math.max(0, Math.min(a1, b1) - Math.max(a0, b0));
 
+/** Pause écrite dans la note d'un service (« pause 30 min », comme dans le fichier du planning), en minutes. */
+export function notedPause(note: string | null | undefined): number {
+  const m = /pause\s*(\d{1,3})\s*min/i.exec(note ?? '');
+  return m ? Number(m[1]) : 0;
+}
+
+/** Durée de travail d'un service : de l'arrivée au départ, moins la pause notée. Millisecondes. */
+export function shiftWorkMs(s: { starts_at: string; ends_at: string; note?: string | null }): number {
+  return Math.max(0, ms(s.ends_at) - ms(s.starts_at) - notedPause(s.note) * 60000);
+}
+
+/**
+ * Les jours passés comptés d'après le planning, par personne (« id|jour ») : personne de l'équipe n'a pointé ce jour-là
+ * (pointeuse pas encore utilisée) et ce n'était pas un jour d'absence entière.
+ */
+export function planDays(people: PersonWeek[], today: string): Set<string> {
+  const out = new Set<string>();
+  for (const p of people) for (const d of p.days ?? []) if (d.clocked === false && d.day < today && d.credit < 1) out.add(`${p.profile_id}|${d.day}`);
+  return out;
+}
+
 /**
  * Met chaque pointage en face du service de la même personne qu'il recouvre le plus (ou du plus proche, à deux heures
- * près) ; les autres sont « hors planning ». Un service passé sans pointage : « Pas pointé ».
+ * près) ; les autres sont « hors planning ». Un service passé sans pointage : « Pas pointé », ou « Compté au planning »
+ * un jour où personne n'a pointé (`fromPlan`, clés « id|jour » de planDays).
  */
-export function matchShifts(shifts: ShiftLike[], entries: WeekEntry[], now: number): { byShift: Map<string, Real>; extra: WeekEntry[] } {
+export function matchShifts(shifts: ShiftLike[], entries: WeekEntry[], now: number, fromPlan?: Set<string>): { byShift: Map<string, Real>; extra: WeekEntry[] } {
   const mine = [...shifts].sort((a, b) => a.starts_at.localeCompare(b.starts_at));
   const given = new Map<string, WeekEntry[]>();
   const extra: WeekEntry[] = [];
@@ -81,7 +111,8 @@ export function matchShifts(shifts: ShiftLike[], entries: WeekEntry[], now: numb
     const s0 = ms(s.starts_at);
     const s1 = ms(s.ends_at);
     if (list.length === 0) {
-      if (now >= s1) byShift.set(s.id, { status: 'missing', tone: 'bad', text: 'Pas pointé', note: '', entries: [] });
+      if (now >= s1 && fromPlan?.has(`${s.profile_id}|${serviceDay(s.starts_at)}`)) byShift.set(s.id, { status: 'planned', tone: 'info', text: 'Compté au planning', note: '', entries: [] });
+      else if (now >= s1) byShift.set(s.id, { status: 'missing', tone: 'bad', text: 'Pas pointé', note: '', entries: [] });
       else if (now >= s0 + LATE_MIN * 60000) byShift.set(s.id, { status: 'waiting', tone: 'warn', text: 'Pas encore pointé', note: `retard ${hm(mins(now, s0))}`, entries: [] });
       continue;
     }
@@ -137,12 +168,17 @@ export function counterEnd(p: PersonWeek, week: string, today: string): { value:
   return { value: signed(end), hint: past ? `${hm(end)} à récupérer` : `retire ${hm(end)}`, tone: 'info' };
 }
 
-/** Une phrase pour les détails : « Compteur : +1 h avant la semaine, −2 h après si le planning est suivi. » */
+/**
+ * Une phrase pour les détails : « Compteur depuis le 1er déc. : +1 h avant la semaine, −2 h à la fin si le planning est
+ * suivi. »
+ */
 export function counterLine(p: PersonWeek, week: string, today: string): string {
   if (!p.tracked || !p.started || p.balance_start === undefined || p.balance_end === undefined) return '';
   const past = addDays(week, 7) <= today;
   const adj = p.adjust_in ? ` (dont ${signed(p.adjust_in)} d'ajustement)` : '';
-  return `Compteur : ${signed(p.balance_start)} avant la semaine, ${signed(p.balance_end)} ${past ? 'à la fin' : 'à la fin si le planning est suivi'}${adj}.`;
+  const plan = p.from_plan ? ` ${hm(p.from_plan)} comptées d'après le planning (personne n'a pointé ces jours-là).` : '';
+  const since = p.start_on ? ` depuis le ${frDay(p.start_on)}` : '';
+  return `Compteur${since} : ${signed(p.balance_start)} avant la semaine, ${signed(p.balance_end)} ${past ? 'à la fin' : 'à la fin si le planning est suivi'}${adj}.${plan}`;
 }
 
 function addDays(day: string, n: number): string {
@@ -150,4 +186,6 @@ function addDays(day: string, n: number): string {
   d.setUTCDate(d.getUTCDate() + n);
   return d.toISOString().slice(0, 10);
 }
-const frDay = (day: string) => new Date(`${day}T12:00:00Z`).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short', timeZone: 'UTC' });
+/** « 1er déc. », « 15 déc. ». */
+export const frDay = (day: string) =>
+  new Date(`${day}T12:00:00Z`).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short', timeZone: 'UTC' }).replace(/^1 /, '1er ');

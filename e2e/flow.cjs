@@ -2728,7 +2728,15 @@ async function main() {
           from (values (1, time '11:00', time '19:00'), (2, time '10:30', time '19:00'), (3, time '11:00', time '19:00'),
                        (4, time '11:00', time '19:00'), (6, time '11:00', time '15:00')) v(d, t0, t1);
         insert into public.time_entries (profile_id, clock_in, clock_out, source)
-          values ('${theoId}', ('${lastWeek}'::date + time '09:00') at time zone 'Europe/Paris', ('${lastWeek}'::date + time '10:00') at time zone 'Europe/Paris', 'manuel')`);
+          values ('${theoId}', ('${lastWeek}'::date + time '09:00') at time zone 'Europe/Paris', ('${lastWeek}'::date + time '10:00') at time zone 'Europe/Paris', 'manuel');
+        -- 0048 : le samedi, personne n'a pointé ; Inès avait un service de 11 h à 15 h 30 avec une pause de 30 min.
+        delete from public.time_entries where clock_in >= ('${lastWeek}'::date + 5 + time '05:00') at time zone 'Europe/Paris'
+          and clock_in < ('${lastWeek}'::date + 6 + time '05:00') at time zone 'Europe/Paris';
+        delete from public.shifts where profile_id = (select id from public.profiles where first_name = 'Inès')
+          and starts_at >= ('${lastWeek}'::date + 5 + time '05:00') at time zone 'Europe/Paris' and starts_at < ('${lastWeek}'::date + 6 + time '05:00') at time zone 'Europe/Paris';
+        insert into public.shifts (profile_id, starts_at, ends_at, area, note)
+          select id, ('${lastWeek}'::date + 5 + time '11:00') at time zone 'Europe/Paris', ('${lastWeek}'::date + 5 + time '15:30') at time zone 'Europe/Paris', 'Bar', 'pause 30 min'
+          from public.profiles where first_name = 'Inès'`);
   await boss.goto(APP + '#/planning');
   await boss.reload();
   await boss.getByRole('button', { name: 'Semaine précédente' }).click();
@@ -2739,6 +2747,11 @@ async function main() {
   await theoWeek.getByText('retard 30 min').waitFor();
   await theoWeek.locator('[data-real="missing"]').getByText('Pas pointé').waitFor();
   await theoWeek.locator('[data-extra]', { hasText: '09:00–10:00' }).getByText('Pointé hors planning').waitFor();
+  // Un jour où personne n'a pointé : le service compte d'après le planning, au lieu de « Pas pointé ».
+  const inesWeek = boss.locator('table.week tbody tr', { has: boss.locator('th', { hasText: 'Inès' }) });
+  await inesWeek.locator('[data-real="planned"]', { hasText: 'Compté au planning' }).waitFor();
+  const sinceTxt = new Date(`${lastWeek}T12:00:00Z`).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short', timeZone: 'UTC' }).replace(/^1 /, '1er ');
+  await boss.getByTestId('planning-totals-head').getByText(`compteur depuis le ${sinceTxt}`).waitFor();
   // Au bout de la ligne : 36 h 30 prévues sur 30 h, 33 h pointées, et 6 h d'absence le samedi et le dimanche fermé : 15 h à récupérer.
   const theoTotal = boss.locator('[data-week-total="Théo"]');
   await theoTotal.getByText('36 h 30').waitFor();
@@ -2746,7 +2759,7 @@ async function main() {
   await theoTotal.locator('[data-counter]').getByText('+15 h', { exact: true }).waitFor();
   await theoTotal.locator('[data-counter-hint]').getByText('15 h à récupérer').waitFor();
   await boss.getByTestId('planning-totals-note').waitFor();
-  await boss.getByTestId('planning-hours').locator('[data-hours="Théo"]').getByText(/Compteur : 0 h avant la semaine, \+15 h à la fin\./).waitFor();
+  await boss.getByTestId('planning-hours').locator('[data-hours="Théo"]').getByText(`Compteur depuis le ${sinceTxt} : 0 h avant la semaine, +15 h à la fin.`).waitFor();
   await noOverflow(boss, 'planning et pointages');
   await shot(boss, '13zq-planning-pointages');
   // La semaine prochaine, vide pour Théo : le gérant ajoute un service et voit le compteur bouger.
@@ -2779,7 +2792,7 @@ async function main() {
   assert.equal(await theo.locator('[data-week-total="Inès"]').count(), 0, "pas le compteur d'Inès");
   assert.equal(await theo.locator('table.week tbody tr', { has: theo.locator('th', { hasText: 'Inès' }) }).locator('[data-real]').count(), 0, "ni ses pointages");
   await noOverflow(theo, 'mon planning et mes pointages');
-  step("planning et pointages : chaque service passé montre ce qui a été pointé (à l'heure, en retard, pas pointé, hors planning) ; au bout de la ligne, les heures prévues et le compteur en fin de semaine, qui bouge quand le gérant ajoute un service");
+  step("planning et pointages : chaque service passé montre ce qui a été pointé (à l'heure, en retard, pas pointé, hors planning, compté au planning un jour où personne n'a pointé) ; au bout de la ligne, les heures prévues et le compteur depuis son départ, en fin de semaine, qui bouge quand le gérant ajoute un service");
 
   // 14. Le gérant désactive Théo : il perd l'accès.
   await boss.goto(APP + '#/equipe');
