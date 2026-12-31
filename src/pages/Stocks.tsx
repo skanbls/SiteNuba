@@ -679,9 +679,9 @@ function ResetSheet({ onClose }: { onClose: () => void }) {
     const { data, error } = await supabase.rpc('stock_reset', { p_confirm: word.trim().toUpperCase() });
     setBusy(false);
     if (error) return toast(frError(error), 'bad');
-    const r = data as { bons: number; factures: number; mouvements: number; produits: number };
+    const r = data as { bons: number; factures: number; mouvements: number; produits: number; gardes?: number };
     await refresh('products', 'deliveries', 'stock', 'orders');
-    toast(`Stock remis à zéro : ${r.bons} ${plural('livraison', r.bons)} et ${r.factures} ${plural('facture', r.factures)} supprimées. Place à l'inventaire.`);
+    toast(`Stock remis à zéro : ${r.bons} ${plural('livraison', r.bons)} et ${r.factures} ${plural('facture', r.factures)} supprimées${r.gardes ? `, ${r.gardes} ${plural('produit', r.gardes)} déjà ${r.gardes > 1 ? 'comptés gardent' : 'compté garde'} ${r.gardes > 1 ? 'leur' : 'son'} compte` : ''}. Place à l'inventaire.`);
     onClose();
   }
   return (
@@ -693,7 +693,7 @@ function ResetSheet({ onClose }: { onClose: () => void }) {
           <li>l'historique des mouvements de stock est effacé ;</li>
           <li>chaque produit est remis à 0 : un produit que personne ne compte reste à 0.</li>
         </ul>
-        <p className="note">Les produits, leurs réglages et les commandes en cours restent. Les quantités déjà tapées sur les téléphones restent aussi : enregistre-les après. Ensuite, les livraisons et les factures datées de demain ou après entrent en stock comme d'habitude.</p>
+        <p className="note">Un produit déjà compté aujourd'hui garde son compte. Les produits, leurs réglages et les commandes en cours restent. Les quantités tapées sur les téléphones et pas encore enregistrées restent aussi : enregistre-les après. Ensuite, les livraisons et les factures datées de demain ou après entrent en stock comme d'habitude.</p>
         <Field label="Écris ZERO pour confirmer">
           <input className="in" id="reset-word" autoComplete="off" autoCapitalize="characters" value={word} onChange={(e) => setWord(e.target.value)} />
         </Field>

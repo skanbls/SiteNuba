@@ -5,7 +5,7 @@
 reset role;
 reset request.headers;
 -- Coller la 0051 (deux fois) n'efface rien.
-insert into public.products (name, category, unit, quantity, threshold) values ('Farine test zéro', 'Cuisine', 'kg', 12, 2);
+insert into public.products (name, category, unit, quantity, threshold) values ('Farine test zéro', 'Cuisine', 'kg', 12, 2), ('Sel test zéro', 'Cuisine', 'kg', 3, 0);
 \ir ../migrations/0051_stock_a_zero.sql
 \ir ../migrations/0051_stock_a_zero.sql
 update public.profiles set active = true, role = 'responsable' where email = 'theo@nuba.fr';
@@ -24,6 +24,12 @@ insert into public.invoice_files (drive_id, name, mime, status, delivery_id) sel
 insert into public.invoice_files (drive_id, name, mime, status, note) values ('FichierZero02', 'courrier.pdf', 'application/pdf', 'other', 'Pas des marchandises suivies en stock.');
 insert into public.stock_out (source, ref, product_id, day, qty, label) select 'mijote', 'comptoir|2026-01-01', id, public.service_day() - 1, 1, 'test' from public.products where name = 'Farine test zéro';
 update public.stock_settings set out_from = public.service_day() - 20 where id;
+-- Le sel est déjà compté aujourd'hui (4 kg), puis une livraison du jour en ajoute 1 : il garde 5 kg.
+insert into public.stock_moves (product_id, delta, quantity_after, reason, note, counted_at)
+  select id, 1, 4, 'inventaire', '', now() - interval '1 minute' from public.products where name = 'Sel test zéro';
+insert into public.stock_moves (product_id, delta, quantity_after, reason, note, done_at)
+  select id, 1, 5, 'reception', '', now() - interval '2 days' from public.products where name = 'Sel test zéro';
+update public.products set quantity = 5, counted_at = now() - interval '1 minute' where name = 'Sel test zéro';
 do $$ begin
   assert (select quantity from public.products where name = 'Farine test zéro') = 17, 'livraison entrée';
 end $$;
@@ -48,13 +54,18 @@ begin
   exception when sqlstate 'P0001' then null; end;
   assert (select quantity from public.products where name = 'Farine test zéro') = 17, 'rien n''a bougé';
   r := public.stock_reset('ZERO');
-  assert (r ->> 'bons')::int >= 1 and (r ->> 'factures')::int >= 1 and (r ->> 'mouvements')::int >= 1 and (r ->> 'produits')::int >= 1, 'résumé : ' || r::text;
+  assert (r ->> 'bons')::int >= 1 and (r ->> 'factures')::int >= 1 and (r ->> 'mouvements')::int >= 1 and (r ->> 'produits')::int >= 1
+     and (r ->> 'gardes')::int >= 1, 'résumé : ' || r::text;
 end $$;
 reset role;
 do $$ begin
   assert not exists (select 1 from public.deliveries) and not exists (select 1 from public.delivery_lines), 'réceptions supprimées';
-  assert not exists (select 1 from public.stock_moves) and not exists (select 1 from public.stock_out), 'historique effacé';
-  assert not exists (select 1 from public.products where quantity <> 0 or counted_at is not null), 'tout à zéro';
+  assert not exists (select 1 from public.stock_moves where reason <> 'inventaire') and not exists (select 1 from public.stock_out), 'historique effacé, sauf les comptes du jour';
+  assert (select count(*) from public.stock_moves m join public.products p on p.id = m.product_id where p.name = 'Sel test zéro') = 1, 'le compte du jour reste';
+  assert not exists (select 1 from public.stock_moves m join public.products p on p.id = m.product_id where p.name = 'Farine test zéro'), 'farine : plus rien';
+  assert not exists (select 1 from public.products p where (p.quantity <> 0 or p.counted_at is not null)
+                       and not exists (select 1 from public.stock_moves m where m.product_id = p.id and m.reason = 'inventaire')), 'tout à zéro';
+  assert (select quantity = 5 and counted_at is not null from public.products where name = 'Sel test zéro'), 'déjà compté aujourd''hui : gardé';
   assert (select threshold from public.products where name = 'Farine test zéro') = 2, 'réglages gardés';
   assert (select status = 'old' and delivery_id is null and note like 'Lue avant l''inventaire du %' from public.invoice_files where drive_id = 'FichierZero01'),
     'facture lue : connue, avant l''inventaire';
@@ -78,4 +89,5 @@ end $$;
 -- Nettoyage
 delete from public.invoice_files where drive_id like 'FichierZero%';
 delete from public.profile_rights where area = 'stocks' and profile_id = (select id from public.profiles where email = 'theo@nuba.fr');
-delete from public.products where name = 'Farine test zéro';
+delete from public.stock_moves where product_id in (select id from public.products where name like '% test zéro');
+delete from public.products where name like '% test zéro';

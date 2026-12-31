@@ -2971,11 +2971,13 @@ async function main() {
   await noOverflow(boss, 'repartir de zéro');
   await shot(boss, '19-stock-zero');
   await resetGo.click();
-  await see(boss, /Stock remis à zéro : \d+ livraisons? et \d+ factures? supprimées/);
-  assert.equal(psqlLiv('select (select count(*) from public.deliveries) + (select count(*) from public.stock_moves) + (select count(*) from public.products where quantity <> 0)'), '0',
-    'livraisons, mouvements et quantités remis à zéro');
+  await see(boss, /Stock remis à zéro : \d+ livraisons? et \d+ factures? supprimées, \d+ produits? déjà compté/);
+  assert.equal(psqlLiv("select (select count(*) from public.deliveries) + (select count(*) from public.stock_moves where reason <> 'inventaire')"), '0',
+    'livraisons et mouvements supprimés');
   await boss.locator('[data-product="Gin"]').getByLabel('Quantité de Gin').getByText('0', { exact: true }).waitFor();
-  step('le gérant repart de zéro avant un inventaire complet : livraisons, factures et mouvements supprimés, chaque produit à 0');
+  // Les carottes, comptées plus tôt dans la journée, gardent leur compte.
+  await boss.locator('[data-product="Carottes test"]').getByLabel('Quantité de Carottes test').getByText('6', { exact: true }).waitFor();
+  step('le gérant repart de zéro avant un inventaire complet : livraisons, factures et mouvements supprimés, chaque produit à 0 sauf ceux déjà comptés dans la journée');
 
   await browser.close();
   assert.deepEqual(errors, [], 'erreurs dans le navigateur :\n' + errors.join('\n'));
