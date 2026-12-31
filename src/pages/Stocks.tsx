@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { Icon } from '../components/Icon';
 import { Chips, Field, Layout, Loading, Section, Sheet, Spinner, useToast } from '../components/ui';
@@ -12,7 +12,7 @@ import { useCan } from '../lib/rights';
 import { useSession } from '../lib/session';
 import { BASE_LABEL, baseOf, fmtBase, fmtStock, forecast, MOVE_LABEL, needsById, needsEquivalence, type Base, type OutlookProduct } from '../lib/stockOut';
 import { fmtDateShort, fmtTime } from '../lib/time';
-import { countedToday, draftSize, readDraft, savedText, writeDraft } from '../lib/inventory';
+import { countedToday, draftSize, readDraft, savedText, untrackedMerc, writeDraft } from '../lib/inventory';
 import { countOptions, countWarning, flagText, isWeightOrVolume, parseSize, priceFromText, sizeText, stockTotal, toStock, type CheckProduct } from '../lib/stockValue';
 
 const CATEGORIES = ['Bar', 'Cave', 'Cuisine', 'Consommables'];
@@ -79,6 +79,34 @@ export default function Stocks() {
 
   const all = products.data ?? [];
   const active = all.filter((p) => p.active);
+
+  // La liste de l'inventaire, c'est toute la mercuriale Nuba (demande du gérant, 31/12) : en commençant l'inventaire,
+  // les produits de la mercuriale pas encore suivis le deviennent (à 0), par paquets de 50 (le code PIN a peu de temps
+  // par demande). Un produit retiré du suivi n'est pas repris ; chaque produit n'est tenté qu'une fois par visite.
+  const toTrack = useMemo(() => (products.data && merc.data ? untrackedMerc(merc.data, products.data) : []), [products.data, merc.data]);
+  const tried = useRef(new Set<string>());
+  const [tracking, setTracking] = useState(0);
+  useEffect(() => {
+    if (!counting || tracking > 0) return;
+    const keys = toTrack.filter((k) => !tried.current.has(k));
+    if (keys.length === 0) return;
+    keys.forEach((k) => tried.current.add(k));
+    setTracking(keys.length);
+    void (async () => {
+      let added = 0;
+      let failed = 0;
+      for (let i = 0; i < keys.length; i += 50) {
+        const part = keys.slice(i, i + 50);
+        const { data, error } = await supabase.rpc('stock_add_from_merc', { p_keys: part });
+        if (error) failed += part.length;
+        else added += (data as string[] | null)?.length ?? part.length;
+      }
+      await refresh('products', 'tasks');
+      setTracking(0);
+      if (failed > 0) toast(`${added} produit${added > 1 ? 's' : ''} de la mercuriale ajouté${added > 1 ? 's' : ''} à la liste, ${failed} pas encore : rouvre l'inventaire plus tard pour réessayer.`, 'bad');
+      else toast(`${added} produit${added > 1 ? 's' : ''} de la mercuriale ajouté${added > 1 ? 's' : ''} à la liste : toute la mercuriale Nuba est à compter.`);
+    })();
+  }, [counting, toTrack, tracking, refresh, toast]);
   const supplierName = useMemo(() => new Map((suppliers.data ?? []).map((s) => [s.id, s.name])), [suppliers.data]);
   const onOrder = useMemo(() => {
     const ids = new Set<string>();
@@ -165,7 +193,8 @@ export default function Stocks() {
               {!counting && active.length > 0 && <button type="button" className="btn" onClick={() => setCounting(true)}>{typed > 0 ? `Reprendre l'inventaire (${typed})` : "Faire l'inventaire"}</button>}
             </div>
             {cats.length > 2 && <Chips value={cat} options={cats.map((c) => [c, c] as [string, string])} onChange={setCat} label="Catégorie" />}
-            {counting && <p className="note">Saisis la quantité comptée pour chaque produit, puis enregistre. Compte dans l'unité que tu as sous les yeux (bouteilles, colis, grammes) : l'appli la ramène à celle du stock. Les lignes laissées vides ne changent pas : tu peux enregistrer zone par zone, ou à plusieurs, chacun sur son appareil. Ce que tu saisis reste sur cet appareil jusqu'à l'enregistrement, même si l'appli se ferme.{mercReady ? ' Un produit manque ? Touche « Produit » et choisis-le dans la mercuriale.' : ''}</p>}
+            {counting && <p className="note">Saisis la quantité comptée pour chaque produit, puis enregistre. Compte dans l'unité que tu as sous les yeux (bouteilles, colis, grammes) : l'appli la ramène à celle du stock. Les lignes laissées vides ne changent pas : tu peux enregistrer zone par zone, ou à plusieurs, chacun sur son appareil. Ce que tu saisis reste sur cet appareil jusqu'à l'enregistrement, même si l'appli se ferme.{mercReady ? ` La liste reprend toute la mercuriale Nuba : un produit qui n'y est pas manque dans l'onglet PRIX INGREDIENTS${editor ? ' (ou ajoute-le avec « Produit », hors mercuriale)' : ' : dis-le au gérant'}.` : ''}</p>}
+            {counting && tracking > 0 && <p className="note" data-testid="count-tracking"><Spinner /> Ajout de {tracking} produit{tracking > 1 ? 's' : ''} de la mercuriale à la liste…</p>}
             {counting && resumed > 0 && <p className="note" data-testid="count-resumed">Comptage repris : {resumed} produit{resumed > 1 ? 's' : ''} déjà saisi{resumed > 1 ? 's' : ''} sur cet appareil.</p>}
             {counting && (
               <div className="acts" data-testid="count-progress">

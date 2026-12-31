@@ -3014,6 +3014,26 @@ async function main() {
   assert.equal(psqlLiv("select count(*) from public.stock_moves m join public.products p on p.id = m.product_id where p.name = 'Carottes test' and m.reason = 'vente'"), '2');
   step('ventes Zelty : un plat relié à sa fiche sort ses ingrédients après le comptage, un article inconnu se relie à un produit');
 
+  // 21. Toute la mercuriale à l'inventaire : en commençant l'inventaire, les produits de la mercuriale pas encore suivis
+  // s'ajoutent à la liste (à 0) ; un produit retiré du suivi n'est pas repris.
+  psqlLiv(`insert into public.merc_products (key, name, category, supplier, unit, position) values
+      ('tonic e2e', 'Tonic e2e', 'BOISSONS', 'Cave test', 'pièce', 9901), ('sirop retire e2e', 'Sirop retiré e2e', 'SIROPS / JUS', 'Cave test', 'L', 9902)
+      on conflict (key) do nothing;
+    insert into public.products (name, category, unit, merc_key, active) values ('Sirop retiré e2e', 'SIROPS / JUS', 'L', 'sirop retire e2e', false)`);
+  await dark.goto(APP + '#/stocks');
+  await dark.reload();
+  await dark.getByRole('button', { name: /Faire l'inventaire|Reprendre l'inventaire/ }).click();
+  await see(dark, /produits? de la mercuriale ajoutés? à la liste : toute la mercuriale Nuba est à compter/);
+  await dark.getByLabel('Quantité comptée de Tonic e2e').fill('24');
+  await noOverflow(dark, 'inventaire de toute la mercuriale');
+  await shot(dark, '21-inventaire-mercuriale');
+  await dark.getByRole('button', { name: /Enregistrer l'inventaire/ }).click();
+  await see(dark, /Inventaire enregistré/);
+  assert.equal(psqlLiv("select quantity::int || ' ' || category || ' ' || active from public.products where merc_key = 'tonic e2e'"), '24 BOISSONS true', 'le tonic, ajouté à la liste, est compté');
+  assert.equal(psqlLiv("select count(*) || ' ' || bool_or(active) from public.products where merc_key = 'sirop retire e2e'"), '1 false', 'le sirop retiré du suivi le reste');
+  assert.equal(psqlLiv("select count(*) from public.merc_products m where not exists (select 1 from public.products p where p.merc_key = m.key)"), '0', 'toute la mercuriale est suivie');
+  step("toute la mercuriale à l'inventaire : les produits pas encore suivis s'ajoutent à la liste, un produit retiré du suivi n'est pas repris");
+
   await browser.close();
   assert.deepEqual(errors, [], 'erreurs dans le navigateur :\n' + errors.join('\n'));
   console.log('Parcours complet : OK');

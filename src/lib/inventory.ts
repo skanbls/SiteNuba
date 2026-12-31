@@ -4,6 +4,7 @@
  * qui a bougé depuis (livraison validée, « − » au service) et ne remplace pas un compte plus récent.
  */
 import { serviceDay } from './planningHours';
+import { prodKey } from './deliveries';
 
 export const DRAFT_KEY = 'nuba-inventaire';
 /** Un comptage oublié sur l'appareil n'est plus repris au bout de 36 heures. */
@@ -66,4 +67,25 @@ export function savedText(changed: number, sent: number): string {
   const head = changed === 0 ? 'Aucune quantité à changer' : `Inventaire enregistré : ${changed} quantité${changed > 1 ? 's' : ''} mise${changed > 1 ? 's' : ''} à jour`;
   if (same === 0) return head;
   return `${head}${changed === 0 ? ' : ' : ', '}${same} produit${same > 1 ? 's' : ''} compté${same > 1 ? 's' : ''} sans changement`;
+}
+
+/**
+ * La liste de l'inventaire, c'est toute la mercuriale Nuba (demande du gérant, 31/12) : les produits de la mercuriale
+ * qui ne sont pas encore suivis en stock, à ajouter (stock_add_from_merc) avant de compter. Un produit retiré du suivi
+ * (relié à la mercuriale, ou du même nom) n'est pas repris : quelqu'un l'a retiré exprès.
+ */
+export function untrackedMerc(
+  merc: { key: string; name: string }[],
+  products: { name: string; merc_key?: string | null; active: boolean }[],
+): string[] {
+  const linked = new Set(products.flatMap((p) => (p.merc_key ? [p.merc_key] : [])));
+  const free = products.filter((p) => !p.merc_key);
+  const activeNames = new Set(free.filter((p) => p.active).map((p) => prodKey(p.name)));
+  const retired = new Set(free.filter((p) => !p.active).map((p) => prodKey(p.name)).filter((k) => !activeNames.has(k)));
+  const seen = new Set<string>();
+  return merc.filter((m) => {
+    if (!m.key || linked.has(m.key) || retired.has(m.key) || seen.has(m.key)) return false;
+    seen.add(m.key);
+    return true;
+  }).map((m) => m.key);
 }

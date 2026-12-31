@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { countedToday, DRAFT_KEY, DRAFT_MAX_MS, draftSize, readDraft, savedText, writeDraft } from './inventory';
+import { countedToday, DRAFT_KEY, DRAFT_MAX_MS, draftSize, readDraft, savedText, untrackedMerc, writeDraft } from './inventory';
 
 function memory() {
   const m = new Map<string, string>();
@@ -61,5 +61,25 @@ describe("l'inventaire gardé sur l'appareil", () => {
     expect(savedText(2, 5)).toBe('Inventaire enregistré : 2 quantités mises à jour, 3 produits comptés sans changement');
     expect(savedText(0, 1)).toBe('Aucune quantité à changer : 1 produit compté sans changement');
     expect(savedText(0, 0)).toBe('Aucune quantité à changer');
+  });
+});
+
+describe("toute la mercuriale dans l'inventaire", () => {
+  const merc = [
+    { key: 'tonic test', name: 'Tonic test' }, { key: 'gin test', name: 'Gin test' },
+    { key: 'sirop test', name: 'Sirop test' }, { key: 'bol test', name: 'Bol test' },
+    { key: 'citron test', name: 'Citron test' }, { key: 'tonic test', name: 'Tonic test' },
+  ];
+  it('rend les produits de la mercuriale pas encore suivis, une fois chacun', () => {
+    const products = [
+      { name: 'Gin test', merc_key: 'gin test', active: true },          // déjà suivi
+      { name: 'Sirop maison', merc_key: 'sirop test', active: false },   // retiré du suivi : pas repris
+      { name: 'Bol test', merc_key: null, active: false },               // retiré, même nom : pas repris
+      { name: 'Citron test', merc_key: null, active: true },             // même nom, suivi : la base le relie
+    ];
+    expect(untrackedMerc(merc, products)).toEqual(['tonic test', 'citron test']);
+  });
+  it('sans aucun produit suivi : toute la mercuriale', () => {
+    expect(untrackedMerc(merc, [])).toEqual(['tonic test', 'gin test', 'sirop test', 'bol test', 'citron test']);
   });
 });
