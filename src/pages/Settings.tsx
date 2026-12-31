@@ -2,6 +2,7 @@ import { useCallback, useState, type ChangeEvent, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { Icon, type IconName } from '../components/Icon';
 import { CaisseAutoAdmin } from '../components/CaisseAuto';
+import { InstallAdmin, LinksAdmin } from '../components/Installation';
 import { RightsPicker } from '../components/Rights';
 import { Avatar, Field, Layout, Loading, Section, Sheet, Spinner, useToast } from '../components/ui';
 import { useQuery } from '@tanstack/react-query';
@@ -145,6 +146,9 @@ export default function Settings() {
     <Layout title="Administration">
       <div className="cols">
         <div className="stack">
+          <InstallAdmin />
+          <LinksAdmin />
+
           <Section title="Accès des responsables">
             {team.isLoading || rights.isLoading ? <Loading /> : rights.error ? <div className="list"><p className="empty err">{frError(rights.error)}</p></div> : (
               <div className="list">

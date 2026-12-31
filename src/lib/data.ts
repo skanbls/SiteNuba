@@ -11,6 +11,7 @@ import type { PlanningHours } from './planningHours';
 import type { EventNeed, MenuLineIn, Outlook, StockLink, StockMove } from './stockOut';
 import type { StockCheck } from './stockValue';
 import type { HourBank, TeamBank } from './hourBank';
+import type { QuickLink } from './install';
 import type { BookingClosure, BookingSettings, AccountantAccess, Checklist, ColdUnit, Contact, Customer, Deadline, EmailLogEntry, EmailSettings, Issue, Kiosk, NubaEvent, Procedure, ProcedureRead, Recipe, LeaveRequest, OilLog, StaffDocument, OpeningHour, Order, Product, Profile, Reservation, Shift, ShiftChange, ShiftSwap, Site, SiteWeekly, Supplier, TempReading, TimeEntry, TodayTasks, TraceItem } from './types';
 
 const ENTRY = '*, time_breaks(*), profiles(first_name, last_name), sites(name)';
@@ -581,6 +582,18 @@ export function useDashboard(enabled: boolean) {
     queryKey: ['dashboard'],
     enabled,
     queryFn: async () => must<DashboardSource | null>(await supabase.from('dashboard_source').select('sheet_url, file_name, synced_at, tabs').maybeSingle()),
+  });
+}
+
+/** Les liens du gérant (migration 0050) ; null tant que la base ne les connaît pas. */
+export function useQuickLinks(enabled: boolean) {
+  return useQuery({
+    queryKey: ['links'],
+    enabled,
+    queryFn: async () => {
+      const { data, error } = await supabase.from('quick_links').select('label, url').order('position');
+      return error ? null : (data as QuickLink[]);
+    },
   });
 }
 

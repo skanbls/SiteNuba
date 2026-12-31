@@ -7,6 +7,7 @@ import { parseBoard } from '../lib/dashboard';
 import { useChecklists, useClosingToday, useDashboard, useEntries, useMyOpenEntry, useOpenEntries, usePendingBookings, useShiftChanges, useShifts, useSiteWeekly, useTeam, useTodayTasks } from '../lib/data';
 import { forMeToday, forMeTomorrow, isLate } from '../lib/checklists';
 import { netChanges } from '../lib/shiftChanges';
+import { MyLinks } from '../components/Installation';
 import { PushInvite } from '../components/PushCard';
 import { hasKiosk } from './Kiosk';
 import { norm } from '../lib/production';
@@ -86,6 +87,8 @@ export default function Today() {
       {changes.length > 0 && <PlanningChanged changes={changes} />}
 
       {!pin && !hasKiosk() && <PushInvite />}
+
+      {!pin && me.role === 'gerant' && <MyLinks />}
 
       {t && (
         <Section title="À faire aujourd'hui">
