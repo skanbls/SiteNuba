@@ -2018,13 +2018,16 @@ async function main() {
   await boss.getByTestId('out-links').locator('[data-link="Semoule"]').waitFor({ state: 'attached' });
   await noOverflow(boss, 'sorties automatiques');
   await shot(boss, '13zm-sorties-stock');
-  // Théo compte deux sacs ; la commande Mijote d'hier sort toute seule quand il rouvre Stocks.
+  // Théo a compté deux sacs avant-hier ; la commande Mijote d'hier sort toute seule quand il rouvre Stocks.
   await theo.goto(APP + '#/stocks');
   assert.equal(await theo.getByTestId('out-unlinked').getByRole('button', { name: 'Relier' }).count(), 0, "un équipier ne relie pas d'ingrédient");
   await theo.getByRole('button', { name: "Faire l'inventaire" }).click();
   await theo.getByLabel('Quantité comptée de Semoule fine').fill('2');
   await theo.getByRole('button', { name: /Enregistrer l'inventaire/ }).click();
   await see(theo, 'Inventaire enregistré');
+  // 0050 : compté aujourd'hui, la commande d'hier serait déjà dans le compte ; le comptage date d'avant-hier.
+  psqlLiv("update public.stock_moves set counted_at = now() - interval '2 days' where reason = 'inventaire' and product_id = (select id from public.products where name = 'Semoule fine')");
+  psqlLiv("update public.products set counted_at = now() - interval '2 days' where name = 'Semoule fine'");
   psqlLiv("update public.stock_settings set out_from = public.service_day() - 1 where id");
   psqlLiv("insert into public.merc_orders (brand, position, day, formula, dish, portions) values ('comptoir', 99, public.service_day() - 1, 'Entrée', 'Taboulé oriental', 10)");
   await theo.reload();
@@ -2131,6 +2134,47 @@ async function main() {
   await boss.keyboard.press('Escape');
   psqlLiv("delete from vault.decrypted_secrets where name = 'anthropic_api_key'");
   step("factures d'achat : la facture d'un bon déjà reçu n'ajoute que ce qui manque ; un bon oublié se relie à la main ; le gérant suit les factures reçues");
+
+  // 13 decies septies. Inventaire complet (0050) : les comptes restent sur l'appareil, un compte juste est noté, un bon validé
+  // après l'inventaire n'ajoute pas ce qui a déjà été compté.
+  await theo.goto(APP + '#/stocks');
+  await theo.getByRole('button', { name: "Faire l'inventaire" }).click();
+  const semouleCount = theo.getByLabel('Quantité comptée de Semoule fine');
+  await semouleCount.fill(await semouleCount.getAttribute('placeholder'));   // la même quantité que l'appli
+  await theo.getByLabel('Quantité comptée de Carottes test').fill('6');
+  await theo.reload();   // l'appli se recharge pendant le comptage (mise à jour, écran verrouillé)
+  await theo.getByTestId('count-resumed').getByText('Comptage repris : 2 produits déjà saisis sur cet appareil.').waitFor();
+  assert.equal(await theo.getByLabel('Quantité comptée de Carottes test').inputValue(), '6', 'le compte est repris');
+  await theo.getByTestId('count-progress').getByText(/reste \d+ à compter/).waitFor();
+  await theo.getByRole('button', { name: "Enregistrer l'inventaire (2)" }).click();
+  await see(theo, 'Inventaire enregistré : 1 quantité mise à jour, 1 produit compté sans changement');
+  await theo.locator('[data-counted="Semoule fine"]').waitFor();
+  await theo.locator('[data-counted="Carottes test"]').waitFor();
+  assert.equal(psqlLiv("select m.delta || ' ' || m.note || ' ' || (m.counted_at <= m.done_at) from public.stock_moves m join public.products p on p.id = m.product_id where p.name = 'Semoule fine' and m.reason = 'inventaire' order by m.id desc limit 1"),
+    '0.00 rien à changer true', 'un compte juste est noté, avec son heure');
+  await theo.getByRole('button', { name: 'Mouvements de Semoule fine' }).click();
+  await theo.getByRole('dialog').locator('[data-move="inventaire"]').first().getByText('Inventaire · rien à changer').waitFor();
+  await theo.getByRole('dialog').getByRole('button', { name: 'Fermer' }).click();
+  assert.equal(await theo.getByRole('button', { name: "Faire l'inventaire" }).count(), 1, "plus rien en cours sur l'appareil");
+  await noOverflow(theo, 'inventaire enregistré');
+  await shot(theo, '13zs-inventaire');
+  // Une livraison arrivée une heure avant l'inventaire, validée après (laissée « Je vérifie d'abord ») : les carottes comptées
+  // ne sont pas ajoutées une deuxième fois.
+  const carottesAvant = psqlLiv("select trim_scale(quantity) from public.products where merc_key = 'carottes test'");
+  assert.equal(carottesAvant, '6', 'carottes comptées');
+  psqlLiv(`with d as (insert into public.deliveries (supplier_name, bl_number, bl_date, scan_status, auto_off, created_at)
+             values ('Grossiste Inventaire', 'BL-2026-150', public.service_day(), 'done', true, now() - interval '1 hour') returning id)
+           insert into public.delivery_lines (delivery_id, position, label, product_id, quantity, unit, unit_price, source)
+             select d.id, 1, 'CAROTTES CAT.1', (select id from public.products where merc_key = 'carottes test'), 4, 'kg', 1.7, 'scan' from d`);
+  psqlLiv("select public._delivery_validate(id, true, null, '', null, false) from public.deliveries where bl_number = 'BL-2026-150' and supplier_name = 'Grossiste Inventaire'");
+  assert.equal(psqlLiv("select trim_scale(quantity) from public.products where merc_key = 'carottes test'"), '6', 'déjà dans le compte : pas ajoutées');
+  await boss.goto(APP + '#/livraisons');
+  await boss.locator('[data-delivery="Grossiste Inventaire"]').filter({ hasText: 'BL-2026-150' }).click();
+  await boss.getByTestId('delivery-lines').locator('[data-line="Carottes test"] [data-flag="Déjà compté à l\'inventaire"]').waitFor();
+  await boss.getByTestId('delivery-issues').locator('[data-issue="counted"]').getByText(/le bon ne l'ajoute pas une deuxième fois/).waitFor();
+  await noOverflow(boss, 'bon validé après l\'inventaire');
+  await boss.keyboard.press('Escape');
+  step("inventaire complet : les comptes restent sur l'appareil quand l'appli se recharge, un produit compté sans changement est noté, un bon validé après l'inventaire n'ajoute pas ce qui a déjà été compté");
 
   // 13 undecies. Numéros utiles : la responsable en ajoute un, l'équipier l'appelle d'un geste.
   await ines.goto(APP + '#/numeros');

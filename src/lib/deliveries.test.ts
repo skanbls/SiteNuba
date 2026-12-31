@@ -135,6 +135,9 @@ describe('factures d\'achat (0046)', () => {
     expect(stockedText({ ...base, stocked: 10 })).toBeNull();
     expect(stockedText({ ...base, stocked: null })).toBeNull();
     expect(stockedText({ ...base, stocked: 0, skip: true })).toBeNull();
+    // Un bon validé après l'inventaire (0050).
+    expect(stockedText({ ...base, stocked: 0 }, false)).toEqual({ tone: 'info', text: 'Déjà compté à l\'inventaire' });
+    expect(stockedText({ ...base, stocked: null }, false)).toBeNull();
   });
   it('explique le lien entre une facture et un bon', () => {
     expect(linkHowText('reference')).toBe('cité sur la facture');

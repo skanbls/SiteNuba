@@ -141,9 +141,13 @@ export function linkHowText(h: LinkHow | undefined): string {
   }
 }
 
-/** Une facture : ce que sa ligne a fait entrer, quand un bon en avait déjà apporté une partie (0046). */
-export function stockedText(l: DeliveryLine): { tone: 'info'; text: string } | null {
+/**
+ * Une facture : ce que sa ligne a fait entrer, quand un bon en avait déjà apporté une partie (0046). Un bon validé après
+ * l'inventaire : la ligne d'un produit déjà compté n'est pas entrée une deuxième fois (0050).
+ */
+export function stockedText(l: DeliveryLine, bill = true): { tone: 'info'; text: string } | null {
   if (l.skip || !l.product_id || l.stocked === null || l.stocked === undefined || !l.quantity) return null;
+  if (!bill) return l.stocked <= 0 ? { tone: 'info', text: 'Déjà compté à l\'inventaire' } : null;
   if (l.stocked <= 0) return { tone: 'info', text: 'Déjà reçu avec le bon' };
   if (l.stocked < l.quantity) return { tone: 'info', text: `${fmtQty(l.stocked)} ${lineUnit(l)} en plus du bon`.replace('  ', ' ') };
   return null;

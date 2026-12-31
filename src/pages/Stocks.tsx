@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { Icon } from '../components/Icon';
 import { Chips, Field, Layout, Loading, Section, Sheet, Spinner, useToast } from '../components/ui';
@@ -10,6 +10,7 @@ import { packText, plural, type MercProduct } from '../lib/deliveries';
 import { useCan } from '../lib/rights';
 import { BASE_LABEL, baseOf, fmtBase, fmtStock, forecast, MOVE_LABEL, needsById, needsEquivalence, type Base, type OutlookProduct } from '../lib/stockOut';
 import { fmtDateShort, fmtTime } from '../lib/time';
+import { countedToday, draftSize, readDraft, savedText, writeDraft } from '../lib/inventory';
 import { countOptions, countWarning, flagText, isWeightOrVolume, parseSize, priceFromText, sizeText, stockTotal, toStock, type CheckProduct } from '../lib/stockValue';
 
 const CATEGORIES = ['Bar', 'Cave', 'Cuisine', 'Consommables'];
@@ -28,10 +29,18 @@ export default function Stocks() {
   const orders = useOrders();
   const [cat, setCat] = useState('Tous');
   const [search, setSearch] = useState('');
-  const [counting, setCounting] = useState(false);
-  const [counts, setCounts] = useState<Record<string, string>>({});
+  // 0050 : un comptage commencé reste sur l'appareil (l'appli peut se recharger pendant l'inventaire) et reprend tout seul.
+  const [draft0] = useState(() => readDraft());
+  const [counting, setCounting] = useState(draft0 !== null);
+  const [resumed, setResumed] = useState(draftSize(draft0));
+  const [counts, setCounts] = useState<Record<string, string>>(draft0?.counts ?? {});
   // 0044 : l'unité comptée pour chaque produit (bouteilles, colis, g…), ramenée à l'unité du stock.
-  const [countUnit, setCountUnit] = useState<Record<string, string>>({});
+  const [countUnit, setCountUnit] = useState<Record<string, string>>(draft0?.units ?? {});
+  // 0050 : l'heure où chaque produit a été compté (la base rajoute ce qui a bougé depuis).
+  const [countAt, setCountAt] = useState<Record<string, string>>(draft0?.times ?? {});
+  const [onlyLeft, setOnlyLeft] = useState(false);
+  const [clearAsk, setClearAsk] = useState(false);
+  useEffect(() => { writeDraft({ counts, units: countUnit, times: countAt }); }, [counts, countUnit, countAt]);
   const [doubts, setDoubts] = useState<{ p: Product; quantity: number; text: string }[] | null>(null);
   const [valueOpen, setValueOpen] = useState(false);
   const [busy, setBusy] = useState('');
@@ -78,12 +87,28 @@ export default function Stocks() {
   const cats = ['Tous', ...Array.from(new Set(active.map((p) => p.category))).sort((a, b) => a.localeCompare(b, 'fr'))];
   const needle = search.trim().toLowerCase();
   const shown = (editor ? all : active)
+    .filter((p) => !counting || !onlyLeft || (p.active && !countedToday(p.counted_at)))
     .filter((p) => cat === 'Tous' || p.category === cat)
     .filter((p) => !needle || p.name.toLowerCase().includes(needle));
   const optionOf = (p: Product) => { const o = countOptions(p); return o.find((x) => x.key === countUnit[p.id]) ?? o[0]; };
   // Les comptes saisis, dans l'unité du stock : 3 bouteilles de 70 cl font 2,1 L.
   const counted = (p: Product) => { const v = counts[p.id]; if (v === undefined || v.trim() === '') return null; const n = num(v); return Number.isNaN(n) || n < 0 ? null : toStock(n, optionOf(p).factor); };
-  const changed = all.flatMap((p) => { const q = counted(p); return q === null || Math.round(q * 100) === Math.round(p.quantity * 100) ? [] : [{ p, quantity: q }]; });
+  // Tout ce qui est compté part à la base, même sans changement : le comptage reste noté (0050).
+  const entered = active.flatMap((p) => { const q = counted(p); return q === null ? [] : [{ p, quantity: q }]; });
+  const changed = entered.filter((c) => Math.round(c.quantity * 100) !== Math.round(c.p.quantity * 100));
+  const doneToday = active.filter((p) => countedToday(p.counted_at)).length;
+  const left = active.filter((p) => !countedToday(p.counted_at) && counted(p) === null).length;
+  const typed = draftSize({ counts });
+  function setCount(id: string, v: string) {
+    setCounts((s) => ({ ...s, [id]: v }));
+    setCountAt((s) => ({ ...s, [id]: new Date().toISOString() }));
+  }
+  function clearCount() {
+    setCounts({});
+    setCountUnit({});
+    setCountAt({});
+    setResumed(0);
+  }
 
   async function adjust(p: Product, delta: number) {
     setBusy(p.id);
@@ -99,15 +124,17 @@ export default function Stocks() {
     if (odd.length > 0 && !force) return setDoubts(odd);
     setDoubts(null);
     setBusy('count');
-    const { data, error } = await supabase.rpc('count_stock', { p_counts: changed.map((c) => ({ id: c.p.id, quantity: c.quantity })) });
+    const now = new Date().toISOString();
+    const { data, error } = await supabase.rpc('count_stock', {
+      p_counts: entered.map((c) => ({ id: c.p.id, quantity: c.quantity, at: countAt[c.p.id] ?? now })),
+    });
     setBusy('');
     if (error) return toast(frError(error), 'bad');
-    await refresh('products', 'tasks');
-    setCounts({});
-    setCountUnit({});
+    clearCount();
     setCounting(false);
-    const n = data as number;
-    toast(n === 0 ? 'Aucune quantité à changer' : `Inventaire enregistré : ${n} quantité${n > 1 ? 's' : ''} mise${n > 1 ? 's' : ''} à jour`);
+    setOnlyLeft(false);
+    await refresh('products', 'tasks');
+    toast(savedText(data as number, entered.length));
   }
 
   return (
@@ -129,10 +156,17 @@ export default function Stocks() {
           <section className="sec">
             <div className="acts">
               <input className="in" id="stock-search" style={{ flex: '2 1 180px' }} type="search" placeholder="Chercher un produit" aria-label="Chercher un produit" value={search} onChange={(e) => setSearch(e.target.value)} />
-              {!counting && active.length > 0 && <button type="button" className="btn" onClick={() => { setCounts({}); setCounting(true); }}>Faire l'inventaire</button>}
+              {!counting && active.length > 0 && <button type="button" className="btn" onClick={() => setCounting(true)}>{typed > 0 ? `Reprendre l'inventaire (${typed})` : "Faire l'inventaire"}</button>}
             </div>
             {cats.length > 2 && <Chips value={cat} options={cats.map((c) => [c, c] as [string, string])} onChange={setCat} label="Catégorie" />}
-            {counting && <p className="note">Saisis la quantité comptée pour chaque produit, puis enregistre. Compte dans l'unité que tu as sous les yeux (bouteilles, colis, grammes) : l'appli la ramène à celle du stock. Les lignes laissées vides ne changent pas.{mercReady ? ' Un produit manque ? Touche « Produit » et choisis-le dans la mercuriale.' : ''}</p>}
+            {counting && <p className="note">Saisis la quantité comptée pour chaque produit, puis enregistre. Compte dans l'unité que tu as sous les yeux (bouteilles, colis, grammes) : l'appli la ramène à celle du stock. Les lignes laissées vides ne changent pas : tu peux enregistrer zone par zone, ou à plusieurs, chacun sur son appareil. Ce que tu saisis reste sur cet appareil jusqu'à l'enregistrement, même si l'appli se ferme.{mercReady ? ' Un produit manque ? Touche « Produit » et choisis-le dans la mercuriale.' : ''}</p>}
+            {counting && resumed > 0 && <p className="note" data-testid="count-resumed">Comptage repris : {resumed} produit{resumed > 1 ? 's' : ''} déjà saisi{resumed > 1 ? 's' : ''} sur cet appareil.</p>}
+            {counting && (
+              <div className="acts" data-testid="count-progress">
+                <span className="sub grow">{doneToday > 0 ? `${doneToday} compté${doneToday > 1 ? 's' : ''} aujourd'hui · ` : ''}{left === 0 ? 'tout est compté ou saisi' : `reste ${left} à compter`}</span>
+                <button type="button" className={`btn sm${onlyLeft ? ' pri' : ''}`} aria-pressed={onlyLeft} onClick={() => setOnlyLeft((v) => !v)}>Pas encore comptés</button>
+              </div>
+            )}
 
             <div className="list">
               {shown.length === 0 && <p className="empty">{all.length === 0 ? (editor ? 'Aucun produit pour l\'instant. Ajoute le premier avec le bouton « Produit ».' : 'Aucun produit pour l\'instant : le gérant doit créer le catalogue.') : 'Aucun produit ne correspond.'}</p>}
@@ -149,6 +183,7 @@ export default function Stocks() {
                         {p.name}{' '}
                         {state && <span className={`pill ${state[0]}`}>{state[1]}</span>}{' '}
                         {p.active && onOrder.has(p.id) && <span className="pill info">Commandé</span>}{' '}
+                        {p.active && countedToday(p.counted_at) && <span className="pill ok" data-counted={p.name}>Compté</span>}{' '}
                         {editor && mercReady && p.active && !p.merc_key && <span className="pill warn" data-hors-mercuriale>Hors mercuriale</span>}
                       </span>
                       <span className="sub">{[p.unit, p.unit_size ? `${p.unit_name || 'bouteille'} de ${sizeText(p.unit_size, p.unit)}` : '', p.pack_size ? packText(p.pack_size, p.pack_name, p.unit) : '', p.threshold > 0 ? `seuil ${qty(p.threshold)}` : 'sans seuil', p.supplier_id ? supplierName.get(p.supplier_id) : 'sans fournisseur'].filter(Boolean).join(' · ')}</span>
@@ -159,7 +194,7 @@ export default function Stocks() {
                       {!p.active ? null : counting && opt ? (
                         <span className="count">
                           <input className="in qty num" inputMode="decimal" aria-label={`Quantité comptée de ${p.name}`} placeholder={qty(Math.round((p.quantity / opt.factor) * 100) / 100)} value={counts[p.id] ?? ''}
-                            onChange={(e) => setCounts((s) => ({ ...s, [p.id]: e.target.value }))} />
+                            onChange={(e) => setCount(p.id, e.target.value)} />
                           {opts.length > 1
                             ? <select className="in unit" aria-label={`Unité comptée de ${p.name}`} value={opt.key} onChange={(e) => setCountUnit((s) => ({ ...s, [p.id]: e.target.value }))}>
                               {opts.map((o) => <option key={o.key} value={o.key}>{o.label}</option>)}
@@ -183,10 +218,18 @@ export default function Stocks() {
 
             {counting && (
               <div className="acts">
-                <button type="button" className="btn" disabled={busy === 'count'} onClick={() => { setCounting(false); setCounts({}); setCountUnit({}); }}>Annuler</button>
-                <button type="button" className="btn pri" disabled={busy === 'count' || changed.length === 0} onClick={() => void saveCount()}>
-                  {busy === 'count' ? <Spinner /> : `Enregistrer l'inventaire (${changed.length})`}
+                <button type="button" className="btn" disabled={busy === 'count'} onClick={() => { setCounting(false); setClearAsk(false); setOnlyLeft(false); }}>{typed > 0 ? 'Plus tard' : 'Annuler'}</button>
+                {typed > 0 && !clearAsk && <button type="button" className="btn" disabled={busy === 'count'} onClick={() => setClearAsk(true)}>Effacer</button>}
+                <button type="button" className="btn pri" disabled={busy === 'count' || entered.length === 0} onClick={() => void saveCount()}>
+                  {busy === 'count' ? <Spinner /> : `Enregistrer l'inventaire (${entered.length})`}
                 </button>
+              </div>
+            )}
+            {counting && clearAsk && (
+              <div className="acts">
+                <span className="sub grow">Effacer les {typed} quantité{typed > 1 ? 's' : ''} saisie{typed > 1 ? 's' : ''} sur cet appareil ?</span>
+                <button type="button" className="btn" onClick={() => setClearAsk(false)}>Non</button>
+                <button type="button" className="btn pri" onClick={() => { clearCount(); setClearAsk(false); }}>Oui, effacer</button>
               </div>
             )}
             {!counting && <p className="note">Les boutons − et + ajustent le stock au fil du service. « Faire l'inventaire » sert au comptage complet. Chaque changement est enregistré avec son auteur : touche <Icon name="list" size={14} /> pour voir les mouvements d'un produit.</p>}
@@ -580,7 +623,7 @@ function MovesSheet({ product, need, until, onClose }: { product: Product; need:
   const moves = useStockMoves(product.id);
   const team = useTeam();
   const who = new Map((team.data ?? []).map((p) => [p.id, p.first_name]));
-  const sign = (v: number) => `${v > 0 ? '+' : '−'}${qty(Math.abs(v))}`;
+  const sign = (v: number) => (v === 0 ? '0' : `${v > 0 ? '+' : '−'}${qty(Math.abs(v))}`);
   return (
     <Sheet title={product.name} onClose={onClose}>
       <p className="note">En stock : <b className="num">{fmtStock(product.quantity, product.unit)}</b></p>

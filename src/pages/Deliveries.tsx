@@ -549,8 +549,9 @@ function DeliveryView({ id, onBack, onOpen }: { id: string; onBack: () => void; 
             // 0044 : le prix comparé est le dernier payé (sinon la mercuriale), donné par la base pour chaque ligne.
             const ref = l.ref_price ?? (p?.last_price || p?.unit_price || null);
             const flags = lineFlags(l, today, ref, !!d.order_id, !!auto);
-            // Une facture validée : ce que la ligne a fait entrer, quand un bon en avait déjà apporté une partie (0046).
-            const st = bill && !draft ? stockedText(l) : null;
+            // Une facture validée : ce que la ligne a fait entrer, quand un bon en avait déjà apporté une partie (0046) ;
+            // un bon validé après l'inventaire : la ligne d'un produit déjà compté (0050).
+            const st = !draft ? stockedText(l, bill) : null;
             if (st) flags.push(st);
             return (
               <div className="row wrap" key={i} data-line={name || l.label}>

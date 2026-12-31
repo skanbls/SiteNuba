@@ -288,6 +288,8 @@ export interface Product {
   unit_size?: number | null;
   unit_name?: string;
   unit_size_guess?: boolean;
+  /** Migration 0050 : le dernier inventaire du produit (heure du comptage). */
+  counted_at?: string | null;
 }
 
 export interface OrderLine {
