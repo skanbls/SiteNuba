@@ -1,5 +1,7 @@
 // Fonction Edge « caisse » de Nuba Gestion : lit les ventes dans Zelty (la caisse) et les paiements dans Yavin
 // (le terminal CB), pour la fermeture de caisse et l'onglet « Ventes du jour » du tableau de bord.
+// Depuis « caisse-3 », elle rend aussi les articles vendus (plats, boissons, suppléments payants) : la base
+// les sort du stock d'après les fiches techniques.
 //
 // À installer une seule fois dans Supabase : Edge Functions, « Deploy a new function », « Via Editor »,
 // nom « caisse », coller ce fichier en entier, Deploy ; puis, dans ses réglages (Details), couper
@@ -110,6 +112,82 @@ function txMethod(t: Obj): { id: string; name: string } {
   return { id, name };
 }
 
+/** Le premier tableau d'objets trouvé sous l'un de ces noms. */
+function firstList(o: Obj, names: string[]): Obj[] {
+  for (const n of names) {
+    const v = o[n];
+    if (Array.isArray(v) && v.some(isObj)) return v.filter(isObj);
+  }
+  return [];
+}
+
+const ITEM_LISTS = ['items', 'contents', 'order_items', 'order_contents', 'lines', 'order_lines', 'dishes', 'products', 'articles'];
+const MENU_LISTS = ['contents', 'items', 'parts', 'dishes', 'menu_contents', 'menu_items', 'products', 'elements', 'choices'];
+const OPTION_LISTS = ['options', 'modifiers', 'supplements', 'extras', 'option_values', 'additions'];
+
+function itemName(it: Obj): string {
+  const sub = [it.dish, it.item, it.product, it.menu, it.option, it.value].find(isObj);
+  const v = it.name ?? it.label ?? it.title ?? it.dish_name ?? it.item_name ?? it.product_name ?? it.option_name ?? it.value_name ?? sub?.name;
+  return typeof v === 'string' ? v.trim().slice(0, 120) : '';
+}
+
+/** L'identifiant du plat dans le catalogue Zelty (jamais celui de la ligne de commande). */
+function itemId(it: Obj): string {
+  const sub = [it.dish, it.item, it.product, it.menu, it.option, it.value].find(isObj);
+  const v = it.item_id ?? it.id_item ?? it.dish_id ?? it.id_dish ?? it.menu_id ?? it.id_menu ?? it.product_id ?? it.id_product
+    ?? it.option_value_id ?? it.id_option_value ?? it.option_id ?? it.id_option ?? sub?.id;
+  return v == null ? '' : String(v).replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40);
+}
+
+function itemCancelled(it: Obj) {
+  return it.cancelled === true || it.canceled === true || it.deleted === true || !!it.cancelled_at || !!it.deleted_at
+    || /cancel|annul|delet|supprim/i.test(String(it.status ?? it.state ?? ''));
+}
+
+/** Prix d'une option, si on le trouve : une option gratuite (cuisson, « sans oignon ») ne consomme rien de suivi. */
+function optionCents(o: Obj): number | null {
+  const p = o.price ?? o.amount ?? o.price_inc_tax ?? o.final_amount_inc_tax;
+  if (isObj(p)) return num(p.final_amount_inc_tax ?? p.amount_inc_tax ?? p.amount ?? p.value);
+  return num(p);
+}
+
+export interface SoldItem { key: string; name: string; kind: 'dish' | 'menu' | 'option'; at: string; qty: number }
+
+/**
+ * Les articles d'une commande : plats et boissons ; d'un menu (formule), ses plats s'ils sont donnés, sinon le menu ;
+ * les suppléments payants. Clé : identifiant Zelty du plat (z:…), sinon le nom (n:…).
+ */
+export function orderItems(o: Obj, at: string): SoldItem[] {
+  const out: SoldItem[] = [];
+  const push = (it: Obj, kind: SoldItem['kind'], qty: number) => {
+    const name = itemName(it), id = itemId(it);
+    if (!name && !id) return;
+    const key = id ? `z:${kind[0]}:${id}` : `n:${kind[0]}:${slug(name)}`;
+    out.push({ key, name: name || `Article Zelty n° ${id}`, kind, at, qty });
+  };
+  const walk = (it: Obj, mult: number, depth: number) => {
+    if (itemCancelled(it)) return;
+    const q = num(it.quantity ?? it.qty ?? it.count ?? it.amount_quantity);
+    const qty = (q != null && q > 0 && q < 1000 ? q : 1) * mult;
+    const type = norm(String(it.type ?? it.item_type ?? it.kind ?? ''));
+    const subs = depth < 3 ? firstList(it, MENU_LISTS) : [];
+    if (subs.length && (/menu|formule|combo|bundle/.test(type) || type === '')) {
+      subs.forEach((s) => walk(s, qty, depth + 1));
+    } else {
+      push(it, /menu|formule/.test(type) ? 'menu' : 'dish', qty);
+    }
+    for (const op of firstList(it, OPTION_LISTS)) {
+      if (itemCancelled(op)) continue;
+      const c = optionCents(op);
+      if (c === 0) continue;
+      const oq = num(op.quantity ?? op.qty ?? op.count);
+      push(op, 'option', (oq != null && oq > 0 && oq < 1000 ? oq : 1) * qty);
+    }
+  };
+  for (const it of firstList(o, ITEM_LISTS)) walk(it, 1, 0);
+  return out;
+}
+
 function isCancelled(o: Obj) {
   return o.cancelled === true || o.canceled === true || !!o.cancelled_at || !!o.canceled_at
     || /cancel|annul/i.test(String(o.status ?? '')) || /cancel|annul/i.test(String(o.state ?? ''));
@@ -124,6 +202,7 @@ export function summarizeZelty(orders: unknown[], methods: Method[], job: Job, c
   let ca = 0, ht = 0, tickets = 0, covers = 0, seats = false, open = 0, cancelled = 0;
   const pay = new Map<string, { id: string; name: string; cents: number }>();
   const seen = new Set<string>();
+  const sold = new Map<string, SoldItem>();
   for (const o of list) {
     const key = o.id == null ? '' : String(o.id);
     if (key && seen.has(key)) continue;
@@ -132,8 +211,16 @@ export function summarizeZelty(orders: unknown[], methods: Method[], job: Job, c
       if (!isCancelled(o) && inside(parisLocal(o.created_at))) open++;
       continue;
     }
-    if (!inside(parisLocal(hasClosed ? o.closed_at : (o.created_at ?? o.date)))) continue;
+    const paidAt = parisLocal(hasClosed ? o.closed_at : (o.created_at ?? o.date));
+    if (!inside(paidAt)) continue;
     if (isCancelled(o)) { cancelled++; continue; }
+    // Les articles, à la minute du règlement (heure de Paris).
+    for (const it of orderItems(o, paidAt!.slice(0, 16))) {
+      const k = `${it.key}|${it.at}`;
+      const e = sold.get(k);
+      if (e) e.qty += it.qty;
+      else if (sold.size < 5000) sold.set(k, { ...it });
+    }
     ca += orderCents(o, 'inc') ?? 0;
     ht += orderCents(o, 'exc') ?? 0;
     tickets++;
@@ -165,6 +252,7 @@ export function summarizeZelty(orders: unknown[], methods: Method[], job: Job, c
     z_number: z?.id != null ? String(z.id) : null,
     z_ttc: z ? (num(z.turnover) ?? 0) / 100 : null,
     payments,
+    items: [...sold.values()].map((s) => ({ ...s, qty: Math.round(s.qty * 1000) / 1000 })),
   };
 }
 
@@ -222,10 +310,11 @@ export async function readZelty(job: Job, get: (p: string) => Promise<unknown>, 
     closures = arr(isObj(j) ? (j.closures ?? j.data) : j);
   } catch { /* le numéro du Z est facultatif */ }
   const sample = orders.filter(isObj).find((o) => arr(o.transactions).length > 0) ?? orders[0];
+  const z = summarizeZelty(orders, methods, job, closures);
   return {
-    ...summarizeZelty(orders, methods, job, closures),
+    ...z,
     diag: {
-      orders_read: orders.length, pages,
+      orders_read: orders.length, pages, items_read: z.items.length,
       order: shape(sample), closure: shape(closures[0]),
       method_names: methods.map((m) => `${m.id} ${m.name}`).slice(0, 30),
     },
@@ -299,7 +388,7 @@ export async function readYavin(job: Job, key: string, serials: string[], fetchF
 
 // ---------- La clé de service --------------------------------------------------------------------
 /** Marque du code : la base la lit dans la réponse pour savoir si le dernier code est collé. */
-export const VERSION = 'caisse-2';
+export const VERSION = 'caisse-3';
 
 /**
  * Les clés de service que Supabase donne à la fonction : la nouvelle clé « secret » d'abord (SUPABASE_SECRET_KEYS,

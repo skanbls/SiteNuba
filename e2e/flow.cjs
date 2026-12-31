@@ -2979,6 +2979,41 @@ async function main() {
   await boss.locator('[data-product="Carottes test"]').getByLabel('Quantité de Carottes test').getByText('6', { exact: true }).waitFor();
   step('le gérant repart de zéro avant un inventaire complet : livraisons, factures et mouvements supprimés, chaque produit à 0 sauf ceux déjà comptés dans la journée');
 
+  // 20. Ventes Zelty (0052) : la fonction « caisse » rend les articles vendus ; un plat relié à sa fiche sort ses ingrédients,
+  // un article inconnu se relie à la main. Seules les ventes d'après le comptage des carottes comptent.
+  await boss.goto(APP + '#/stocks');
+  await boss.getByTestId('sales-wait').waitFor();
+  psqlLiv(`insert into public.menu_items (kind, name, position, portions) values ('plat', 'Velouté e2e', 990, 1) on conflict do nothing;
+    insert into public.menu_lines (kind, recipe, position, ingredient, quantity, unit) values ('plat', 'Velouté e2e', 1, 'Carottes test', 200, 'g') on conflict do nothing`);
+  const soldAt = psqlLiv("select to_char((now() + interval '1 minute') at time zone 'Europe/Paris', 'YYYY-MM-DD HH24:MI')");
+  const earlier = psqlLiv("select to_char(now() at time zone 'Europe/Paris' - interval '1 day', 'YYYY-MM-DD HH24:MI')");
+  const items = JSON.stringify([
+    { key: 'z:d:501', name: 'Velouté e2e', kind: 'dish', at: soldAt, qty: 5 },
+    { key: 'z:d:501', name: 'Velouté e2e', kind: 'dish', at: earlier, qty: 7 },   // avant le comptage : déjà dans le compte
+    { key: 'z:d:502', name: 'Cocktail mystère e2e', kind: 'dish', at: soldAt, qty: 2 },
+  ]).replace(/'/g, "''");
+  psqlLiv("insert into public.cash_sync (day, status) values (public.service_day(), 'running') on conflict (day) do update set status = 'running'");
+  psqlLiv(`select public.cash_sync_done(jsonb_build_object('results', jsonb_build_array(jsonb_build_object('day', public.service_day(),
+    'zelty', jsonb_build_object('ok', true, 'ca_ttc', 50, 'payments', '[]'::jsonb, 'items', '${items}'::jsonb),
+    'yavin', jsonb_build_object('ok', false, 'skipped', true)))))`);
+  await boss.reload();
+  await boss.getByTestId('sales-days').getByText(/Aujourd'hui 14/).waitFor();
+  await boss.locator('[data-product="Carottes test"]').getByLabel('Quantité de Carottes test').getByText('5', { exact: true }).waitFor();   // 6 − 5 × 0,2 kg
+  await boss.getByTestId('sales-todo').locator('[data-sale="Cocktail mystère e2e"]').getByText('2 vendus').waitFor();
+  await boss.getByRole('button', { name: 'Relier Cocktail mystère e2e' }).click();
+  await boss.getByRole('button', { name: 'Un produit du stock' }).click();
+  await boss.selectOption('#sale-product', { label: 'Carottes test (kg)' });
+  await boss.fill('#sale-per', '0,5');
+  await noOverflow(boss, 'relier un article vendu');
+  await shot(boss, '20-vente-relier');
+  await boss.getByRole('button', { name: 'Enregistrer' }).click();
+  await see(boss, '« Cocktail mystère e2e » relié : ses ventes sortent du stock');
+  await boss.locator('[data-product="Carottes test"]').getByLabel('Quantité de Carottes test').getByText('4', { exact: true }).waitFor();   // − 2 × 0,5 kg
+  await boss.getByTestId('sales-done').getByRole('button', { name: /Articles reliés \(2\)/ }).click();
+  await boss.getByTestId('sales-done').getByText('Fiche plat « Velouté e2e » : une portion par vente (relié tout seul)').waitFor();
+  assert.equal(psqlLiv("select count(*) from public.stock_moves m join public.products p on p.id = m.product_id where p.name = 'Carottes test' and m.reason = 'vente'"), '2');
+  step('ventes Zelty : un plat relié à sa fiche sort ses ingrédients après le comptage, un article inconnu se relie à un produit');
+
   await browser.close();
   assert.deepEqual(errors, [], 'erreurs dans le navigateur :\n' + errors.join('\n'));
   console.log('Parcours complet : OK');

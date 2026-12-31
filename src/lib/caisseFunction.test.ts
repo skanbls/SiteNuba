@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  VERSION, YAVIN, ZELTY, addDays, baseClient, guessKind, handler, keyHeaders, parisLocal, run, serviceKeys, shape, summarizeYavin,
+  VERSION, YAVIN, ZELTY, addDays, baseClient, guessKind, handler, keyHeaders, orderItems, parisLocal, run, serviceKeys, shape, summarizeYavin,
   summarizeZelty, type Job,
 } from '../../supabase/functions/caisse/index';
 
@@ -61,6 +61,45 @@ describe('ventes Zelty d\'un jour de service', () => {
     const z = summarizeZelty([{ id: 1, created_at: '2026-12-11 19:00:00', price: 1000, transactions: [{ id_method: 'abc', price: '1000', name: 'Chèque' }] }], [], JOB);
     expect(z).toMatchObject({ ca_ttc: 10, tickets: 1, covers: null, open_orders: 0, z_number: null });
     expect(z.payments).toEqual([{ id: 'abc', name: 'Chèque', amount: 10, guess: 'cheque' }]);
+  });
+});
+
+describe('articles vendus', () => {
+  it('plats et boissons par identifiant Zelty, plats d\'un menu, suppléments payants seulement, lignes annulées laissées', () => {
+    const o = {
+      id: 1, items: [
+        { id: 9001, type: 'dish', item_id: 12, name: 'Burger test', quantity: 2,
+          options: [{ name: 'Cheddar', price: 150 }, { name: 'Saignant', price: 0 }, { name: 'Bacon', price: { amount: 200 } }] },
+        { id: 9002, type: 'menu', item_id: 40, name: 'Formule test', contents: [{ type: 'dish', item_id: 13, name: 'Salade test' }, { type: 'dish', dish_id: 14, name: 'Tarte test' }] },
+        { id: 9003, type: 'menu', item_id: 41, name: 'Menu sans détail' },
+        { id: 9004, type: 'dish', name: 'Limonade test' },
+        { id: 9005, type: 'dish', item_id: 15, name: 'Plat annulé', cancelled: true },
+      ],
+    };
+    expect(orderItems(o, '2026-12-11 13:10')).toEqual([
+      { key: 'z:d:12', name: 'Burger test', kind: 'dish', at: '2026-12-11 13:10', qty: 2 },
+      { key: 'n:o:cheddar', name: 'Cheddar', kind: 'option', at: '2026-12-11 13:10', qty: 2 },
+      { key: 'n:o:bacon', name: 'Bacon', kind: 'option', at: '2026-12-11 13:10', qty: 2 },
+      { key: 'z:d:13', name: 'Salade test', kind: 'dish', at: '2026-12-11 13:10', qty: 1 },
+      { key: 'z:d:14', name: 'Tarte test', kind: 'dish', at: '2026-12-11 13:10', qty: 1 },
+      { key: 'z:m:41', name: 'Menu sans détail', kind: 'menu', at: '2026-12-11 13:10', qty: 1 },
+      { key: 'n:d:limonade-test', name: 'Limonade test', kind: 'dish', at: '2026-12-11 13:10', qty: 1 },
+    ]);
+    expect(orderItems({ id: 2 }, '2026-12-11 13:10')).toEqual([]);
+  });
+  it('les commandes réglées du jour seulement, regroupées à la minute du règlement', () => {
+    const it2 = (id: number, name: string, quantity = 1) => ({ type: 'dish', item_id: id, name, quantity });
+    const z = summarizeZelty([
+      { id: 1, closed_at: '2026-12-11T13:10:20+01:00', price: 1000, items: [it2(12, 'Burger test'), it2(20, 'Coca test', 2)] },
+      { id: 2, closed_at: '2026-12-11T13:10:50+01:00', price: 500, items: [it2(20, 'Coca test')] },
+      { id: 3, closed_at: '2026-12-11T20:05:00+01:00', status: 'cancelled', price: 500, items: [it2(20, 'Coca test')] },
+      { id: 4, closed_at: '2026-12-12T05:20:00+01:00', price: 500, items: [it2(20, 'Coca test')] },
+      { id: 5, closed_at: null, created_at: '2026-12-11T22:00:00+01:00', price: 500, items: [it2(20, 'Coca test')] },
+    ], [], JOB);
+    expect(z.items).toEqual([
+      { key: 'z:d:12', name: 'Burger test', kind: 'dish', at: '2026-12-11 13:10', qty: 1 },
+      { key: 'z:d:20', name: 'Coca test', kind: 'dish', at: '2026-12-11 13:10', qty: 3 },
+    ]);
   });
 });
 

@@ -1,4 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import type { SalesOverview } from './sales';
 import type { MercCost, MercIngredient, MercLine, MercOrder, MercPrice, MercRecipe, MercSource } from './production';
 import type { MenuCost, MenuItem, MenuLine, MenuLineCost } from './carte';
 import type { Tabs } from './dashboard';
@@ -332,6 +333,19 @@ export function useStockOutlook(days = 7) {
         void qc.invalidateQueries({ queryKey: ['products', 'moves'] });
       }
       return o;
+    },
+  });
+}
+/** Ventes Zelty des derniers jours et à quoi chaque article est relié (migration 0052). Rien si la base n'est pas à jour. */
+export function useSales(days = 7) {
+  return useQuery({
+    queryKey: ['products', 'sales', days],
+    retry: false,
+    refetchInterval: 5 * 60_000,
+    queryFn: async () => {
+      const { data, error } = await supabase.rpc('sales_overview', { p_days: days });
+      if (error) return null;
+      return data as SalesOverview;
     },
   });
 }

@@ -208,7 +208,7 @@ export function autoError(e: string): string {
 }
 
 /** Marque du dernier code de la fonction « caisse » (supabase/functions/caisse/index.ts, VERSION). */
-export const CAISSE_VERSION = 'caisse-2';
+export const CAISSE_VERSION = 'caisse-3';
 /** Le réglage de Supabase à couper, sous ses deux noms (il a changé de nom dans le tableau de bord). */
 export const JWT_SETTING = '« Verify JWT with legacy secret » (ou « Enforce JWT verification »)';
 

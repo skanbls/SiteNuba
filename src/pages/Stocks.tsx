@@ -3,7 +3,8 @@ import { Link } from 'react-router-dom';
 import { Icon } from '../components/Icon';
 import { Chips, Field, Layout, Loading, Section, Sheet, Spinner, useToast } from '../components/ui';
 import { ProductPicker, type Picked } from '../components/ProductPicker';
-import { useMercProducts, useOrders, useProducts, useRefresh, useStockCheck, useStockLinks, useStockMoves, useStockOutlook, useSuppliers, useTeam } from '../lib/data';
+import { useMercProducts, useOrders, useProducts, useRefresh, useSales, useStockCheck, useStockLinks, useStockMoves, useStockOutlook, useSuppliers, useTeam } from '../lib/data';
+import { SalesSection } from '../components/SalesStock';
 import { frError, supabase } from '../lib/supabase';
 import type { Product, Supplier } from '../lib/types';
 import { packText, plural, type MercProduct } from '../lib/deliveries';
@@ -53,6 +54,7 @@ export default function Stocks() {
   // Ce qui va sortir (commandes Mijote, prestations) : 0040.
   const outlook = useStockOutlook(7);
   const out = outlook.data ?? null;
+  const sales = useSales(7);
   const needs = useMemo(() => needsById(out ?? undefined), [out]);
   const links = useStockLinks(editor && !!out);
   const [moves, setMoves] = useState<Product | null>(null);
@@ -241,6 +243,9 @@ export default function Stocks() {
 
           {out && !counting && (
             <OutSection out={out} until={until} editor={editor} products={all} links={links.data ?? []} onLink={setLinkOf} />
+          )}
+          {sales.data && !counting && (
+            <SalesSection sales={sales.data} editor={editor} products={all} onLink={setLinkOf} />
           )}
           {boss && !counting && (
             <Section title="Repartir de zéro">
@@ -448,7 +453,7 @@ function OutSection({ out, until, editor, products, links, onLink }: {
     <Section title="Sorties automatiques">
       <p className="note">
         {out.out_from ? `Depuis le ${fmtDateShort(out.out_from)}, l` : 'L'}es commandes Mijote et les menus des prestations sortent leurs ingrédients du stock le lendemain, d'après les fiches techniques.
-        Les livraisons validées les font entrer. Les ventes Zelty viendront ensuite.
+        Les livraisons validées les font entrer, les ventes Zelty les font sortir (plus bas).
       </p>
       <div className="list" data-testid="out-sources">
         <div className="row"><span className="grow"><span className="t">Prévu d'ici le {until}</span><span className="sub">Compté dans « Bientôt bas » et dans Commandes.</span></span></div>
