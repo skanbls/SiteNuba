@@ -8,6 +8,7 @@ import { frError, supabase } from '../lib/supabase';
 import type { Product, Supplier } from '../lib/types';
 import { packText, plural, type MercProduct } from '../lib/deliveries';
 import { useCan } from '../lib/rights';
+import { useSession } from '../lib/session';
 import { BASE_LABEL, baseOf, fmtBase, fmtStock, forecast, MOVE_LABEL, needsById, needsEquivalence, type Base, type OutlookProduct } from '../lib/stockOut';
 import { fmtDateShort, fmtTime } from '../lib/time';
 import { countedToday, draftSize, readDraft, savedText, writeDraft } from '../lib/inventory';
@@ -22,6 +23,9 @@ const num = (s: string) => Number(s.replace(',', '.'));
 export default function Stocks() {
   const can = useCan();
   const editor = can('stocks');
+  const { profile, pin } = useSession();
+  const boss = !pin && profile?.role === 'gerant';
+  const [resetOpen, setResetOpen] = useState(false);
   const toast = useToast();
   const refresh = useRefresh();
   const products = useProducts();
@@ -238,8 +242,15 @@ export default function Stocks() {
           {out && !counting && (
             <OutSection out={out} until={until} editor={editor} products={all} links={links.data ?? []} onLink={setLinkOf} />
           )}
+          {boss && !counting && (
+            <Section title="Repartir de zéro">
+              <p className="note">Avant un inventaire complet fait de zéro : les livraisons et les factures reçues sont supprimées, l'historique des mouvements effacé et chaque produit remis à 0. L'inventaire remplit ensuite le stock.</p>
+              <button type="button" className="btn" id="stock-reset" onClick={() => setResetOpen(true)}>Repartir de zéro</button>
+            </Section>
+          )}
         </>
       )}
+      {resetOpen && <ResetSheet onClose={() => setResetOpen(false)} />}
       {doubts && (
         <Sheet title="Vérifie ces quantités" onClose={() => setDoubts(null)}>
           <p className="note">Ces comptes paraissent faux. Corrige-les, ou enregistre quand même s'ils sont justes.</p>
@@ -652,6 +663,45 @@ function MovesSheet({ product, need, until, onClose }: { product: Product; need:
           ))}
         </div>
       </Section>
+    </Sheet>
+  );
+}
+
+/* ---------- Repartir de zéro (0051, gérant) ---------- */
+function ResetSheet({ onClose }: { onClose: () => void }) {
+  const toast = useToast();
+  const refresh = useRefresh();
+  const [word, setWord] = useState('');
+  const [busy, setBusy] = useState(false);
+  async function go(e: FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    const { data, error } = await supabase.rpc('stock_reset', { p_confirm: word.trim().toUpperCase() });
+    setBusy(false);
+    if (error) return toast(frError(error), 'bad');
+    const r = data as { bons: number; factures: number; mouvements: number; produits: number };
+    await refresh('products', 'deliveries', 'stock', 'orders');
+    toast(`Stock remis à zéro : ${r.bons} ${plural('livraison', r.bons)} et ${r.factures} ${plural('facture', r.factures)} supprimées. Place à l'inventaire.`);
+    onClose();
+  }
+  return (
+    <Sheet title="Repartir de zéro" onClose={onClose}>
+      <form onSubmit={go}>
+        <p className="note">À faire juste avant de compter. Tout de suite :</p>
+        <ul className="note" style={{ margin: '0 0 12px', paddingLeft: 20 }}>
+          <li>toutes les livraisons et les factures reçues sont supprimées (les factures du dossier ne reviennent pas) ;</li>
+          <li>l'historique des mouvements de stock est effacé ;</li>
+          <li>chaque produit est remis à 0 : un produit que personne ne compte reste à 0.</li>
+        </ul>
+        <p className="note">Les produits, leurs réglages et les commandes en cours restent. Les quantités déjà tapées sur les téléphones restent aussi : enregistre-les après. Ensuite, les livraisons et les factures datées de demain ou après entrent en stock comme d'habitude.</p>
+        <Field label="Écris ZERO pour confirmer">
+          <input className="in" id="reset-word" autoComplete="off" autoCapitalize="characters" value={word} onChange={(e) => setWord(e.target.value)} />
+        </Field>
+        <div className="acts">
+          <button type="button" className="btn" onClick={onClose}>Annuler</button>
+          <button type="submit" className="btn pri" disabled={busy || word.trim().toUpperCase() !== 'ZERO'}>{busy ? <Spinner /> : 'Tout remettre à zéro'}</button>
+        </div>
+      </form>
     </Sheet>
   );
 }

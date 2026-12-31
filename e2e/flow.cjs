@@ -2959,6 +2959,24 @@ async function main() {
   await shot(phone, '18-guide');
   step("le guide explique l'appli pas à pas, partie par partie");
 
+  // 19. Repartir de zéro (0051) : avant un inventaire complet, le gérant supprime les livraisons et remet chaque produit à 0.
+  await dark.goto(APP + '#/stocks');
+  await dark.locator('[data-product="Gin"]').waitFor();
+  assert.equal(await dark.locator('#stock-reset').count(), 0, 'seul le gérant remet le stock à zéro');
+  await boss.goto(APP + '#/stocks');
+  await boss.locator('#stock-reset').click();
+  const resetGo = boss.getByRole('button', { name: 'Tout remettre à zéro' });
+  assert.equal(await resetGo.isDisabled(), true, 'il faut écrire ZERO');
+  await boss.fill('#reset-word', 'zero');
+  await noOverflow(boss, 'repartir de zéro');
+  await shot(boss, '19-stock-zero');
+  await resetGo.click();
+  await see(boss, /Stock remis à zéro : \d+ livraisons? et \d+ factures? supprimées/);
+  assert.equal(psqlLiv('select (select count(*) from public.deliveries) + (select count(*) from public.stock_moves) + (select count(*) from public.products where quantity <> 0)'), '0',
+    'livraisons, mouvements et quantités remis à zéro');
+  await boss.locator('[data-product="Gin"]').getByLabel('Quantité de Gin').getByText('0', { exact: true }).waitFor();
+  step('le gérant repart de zéro avant un inventaire complet : livraisons, factures et mouvements supprimés, chaque produit à 0');
+
   await browser.close();
   assert.deepEqual(errors, [], 'erreurs dans le navigateur :\n' + errors.join('\n'));
   console.log('Parcours complet : OK');
