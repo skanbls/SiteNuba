@@ -48,6 +48,7 @@ En ligne : https://skanbls.github.io/SiteNuba/ (mise à jour automatique à chaq
 | | Repartir de zéro avant un inventaire complet (gérant, bouton en bas de Stocks, « ZERO » à écrire) : livraisons et factures reçues supprimées (les factures du dossier ne reviennent pas, celles datées du jour ou d'avant ne comptent plus), historique des mouvements et des sorties effacé, chaque produit à 0, sauf ceux déjà comptés dans la journée ; l'inventaire remplit ensuite le stock | **En ligne**, une fois la migration 0051 exécutée (après la 0050) |
 | | Ventes Zelty en stock : la fonction « caisse » lit aussi les articles vendus ; chaque plat ou boisson sort les ingrédients de sa fiche technique (raison « vente »), seulement pour les ventes réglées après le dernier comptage du produit ; articles reliés tout seuls par le nom, sinon « À relier » (fiche, produit du stock ou « pas suivi ») dans Stocks | **En ligne**, une fois la migration 0052 exécutée (après la 0051) et la fonction « caisse » recollée |
 | | Toute la mercuriale Nuba dans l'inventaire : en commençant l'inventaire, les produits de la mercuriale pas encore suivis s'ajoutent tout seuls à la liste (à 0) ; un produit retiré du suivi n'est pas repris | **En ligne** (sans migration) |
+| | Ventes relues depuis l'inventaire : les jours lus par l'ancienne fonction « caisse » (sans le détail des articles) sont relus une fois, tout seuls, pour que leurs ventes sortent du stock ; Stocks annonce les jours en attente | **En ligne**, une fois la migration 0053 exécutée (après la 0052) |
 | | E-mails à l'équipe : seulement quand son planning est publié ou modifié (objet « Ton planning est publié » ou « Ton planning a changé ») ; plus de rappel des tâches ni d'avis de bulletin de paie par e-mail (tout reste dans l'appli). Le gérant, la comptable et les clients reçoivent leurs e-mails comme avant | **En ligne**, une fois la migration 0034 exécutée |
 | | Fiches process des plats Mijote : étapes de production, dressage, hygiène et photo du dressage, ouvertes depuis chaque commande, imprimables ; import d'un fichier de fiches préparé | **En ligne**, une fois la migration 0023 exécutée et le fichier de fiches importé (Production, Fiches) |
 | | Programmation du site dans Événements : soirées (quiz, DJ set, soirées à thème, concerts…), affiches, exposition et rendez-vous de la semaine, lus dans le fichier « Contenu du site » | **En ligne**, une fois la migration 0024 exécutée et le nouveau script Google installé (Administration, Mercuriales, 5e lien) |
@@ -156,7 +157,7 @@ L'appli se met à jour toute seule : elle cherche une nouvelle version à chaque
 
 ## Relier l'appli à Supabase
 
-Pour une base qui a déjà les scripts 0001 à 0003, `supabase/installation/0004-a-0009.sql` regroupe les six suivants en un seul collage, tout ou rien. Les migrations 0010 à 0052 se collent ensuite une par une ; elles aussi passent en entier ou pas du tout.
+Pour une base qui a déjà les scripts 0001 à 0003, `supabase/installation/0004-a-0009.sql` regroupe les six suivants en un seul collage, tout ou rien. Les migrations 0010 à 0053 se collent ensuite une par une ; elles aussi passent en entier ou pas du tout.
 
 1. Créer un projet sur supabase.com, région Europe.
 2. Dans **SQL Editor**, coller et exécuter les fichiers de `supabase/migrations/`, dans l'ordre de leur numéro.

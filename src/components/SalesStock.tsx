@@ -5,7 +5,7 @@ import { frError, supabase } from '../lib/supabase';
 import type { Product } from '../lib/types';
 import type { MenuKind } from '../lib/carte';
 import { BASE_LABEL, type Base } from '../lib/stockOut';
-import { daysText, linkText, soldText, splitArticles, type SaleArticle, type SalesOverview } from '../lib/sales';
+import { daysText, linkText, soldText, splitArticles, unreadText, type SaleArticle, type SalesOverview } from '../lib/sales';
 import { fmtDateShort, fmtTime } from '../lib/time';
 import { serviceDay } from '../lib/planningHours';
 
@@ -36,6 +36,7 @@ export function SalesSection({ sales, editor, products, onLink }: {
             <div className="row"><span className="grow"><span className="t">Articles vendus</span>
               <span className="sub">{sales.days.length ? daysText(sales.days, today) : 'Aucune vente lue ces derniers jours.'}</span></span></div>
           </div>
+          {(sales.unread ?? []).length > 0 && <p className="note" data-testid="sales-unread">{unreadText(sales.unread ?? [])}</p>}
         </>
       )}
       {todo.length > 0 && (

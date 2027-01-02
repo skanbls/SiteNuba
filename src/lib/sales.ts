@@ -13,6 +13,8 @@ export interface SalesOverview {
   articles: SaleArticle[];
   unlinked: { ingredient: string; unit: string; labels: string[] }[];
   moved: number;
+  /** 0053 : les jours depuis la remise à zéro lus sans les articles, relus tout seuls. */
+  unread?: string[];
 }
 
 const nf = new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 2 });
@@ -46,4 +48,11 @@ export function daysText(days: { day: string; qty: number }[], today: string): s
 /** Les articles à relier d'abord (les plus vendus en tête), puis les autres. */
 export function splitArticles(list: SaleArticle[]) {
   return { todo: list.filter((a) => a.state === 'a_relier'), done: list.filter((a) => a.state !== 'a_relier') };
+}
+
+/** Les jours lus avant la fonction qui rend les articles (0053) : « 31/12 et 01/01 ». */
+export function unreadText(days: string[]): string {
+  const d = days.map((x) => `${x.slice(8, 10)}/${x.slice(5, 7)}`);
+  const list = d.length > 1 ? `${d.slice(0, -1).join(', ')} et ${d[d.length - 1]}` : d[0] ?? '';
+  return `Ventes du ${list} pas encore sorties du stock : l'appli relit ${d.length > 1 ? 'ces jours' : 'ce jour'} avec le détail des articles, tout seule, dans l'heure.`;
 }

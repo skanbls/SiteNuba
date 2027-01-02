@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { daysText, linkText, soldText, splitArticles, type SaleArticle } from './sales';
+import { daysText, linkText, soldText, splitArticles, unreadText, type SaleArticle } from './sales';
 
 const a = (over: Partial<SaleArticle>): SaleArticle => ({
   key: 'z:d:1', name: 'Burger test', kind: 'dish', qty: 3, last_day: '2026-12-30', menu_kind: null, menu_name: null,
@@ -24,5 +24,12 @@ describe('ventes Zelty', () => {
     const s = splitArticles([a({ key: '1' }), a({ key: '2', state: 'fiche' })]);
     expect(s.todo.map((x) => x.key)).toEqual(['1']);
     expect(s.done.map((x) => x.key)).toEqual(['2']);
+  });
+});
+
+describe('jours à relire', () => {
+  it('nomme les jours lus sans les articles', () => {
+    expect(unreadText(['2026-12-31', '2027-01-01'])).toBe("Ventes du 31/12 et 01/01 pas encore sorties du stock : l'appli relit ces jours avec le détail des articles, tout seule, dans l'heure.");
+    expect(unreadText(['2027-01-01'])).toBe("Ventes du 01/01 pas encore sorties du stock : l'appli relit ce jour avec le détail des articles, tout seule, dans l'heure.");
   });
 });

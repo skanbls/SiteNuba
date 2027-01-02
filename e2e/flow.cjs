@@ -3012,7 +3012,15 @@ async function main() {
   await boss.getByTestId('sales-done').getByRole('button', { name: /Articles reliés \(2\)/ }).click();
   await boss.getByTestId('sales-done').getByText('Fiche plat « Velouté e2e » : une portion par vente (relié tout seul)').waitFor();
   assert.equal(psqlLiv("select count(*) from public.stock_moves m join public.products p on p.id = m.product_id where p.name = 'Carottes test' and m.reason = 'vente'"), '2');
-  step('ventes Zelty : un plat relié à sa fiche sort ses ingrédients après le comptage, un article inconnu se relie à un produit');
+  // 0053 : un jour depuis la remise à zéro lu par l'ancienne fonction (sans articles) est annoncé, puis relu tout seul.
+  psqlLiv(`update public.stock_settings set out_from = public.service_day() - 1 where id;
+    insert into public.cash_sync (day, status, requested_at, finished_at, zelty) values (public.service_day() - 1, 'done', now(), now() - interval '1 day', '{"ok": true}')
+      on conflict (day) do update set status = 'done', items = null`);
+  await boss.reload();
+  const yday = psqlLiv("select to_char(public.service_day() - 1, 'DD/MM')");
+  await boss.getByTestId('sales-unread').getByText(`Ventes du ${yday} pas encore sorties du stock`).waitFor();
+  psqlLiv("delete from public.cash_sync where day = public.service_day() - 1; update public.stock_settings set out_from = public.service_day() where id");
+  step('ventes Zelty : un plat relié à sa fiche sort ses ingrédients après le comptage, un article inconnu se relie à un produit, un jour lu sans les articles est annoncé');
 
   // 21. Toute la mercuriale à l'inventaire : en commençant l'inventaire, les produits de la mercuriale pas encore suivis
   // s'ajoutent à la liste (à 0) ; un produit retiré du suivi n'est pas repris.
