@@ -24,7 +24,7 @@ export function SalesSection({ sales, editor, products, onLink }: {
       {!sales.seen ? (
         <p className="note" data-testid="sales-wait">
           Les ventes du restaurant sortiront du stock dès que la fonction « caisse » lira les articles vendus.
-          {editor ? ' Le gérant recolle son code une fois : Administration, Fermeture de caisse, « Copier le code ».' : ''}
+          {editor ? ' Le gérant recolle son code une fois : Administration, Caisse automatique, « Réglages », « Copier le code ».' : ''}
         </p>
       ) : (
         <>
